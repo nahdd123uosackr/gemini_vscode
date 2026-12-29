@@ -59,6 +59,18 @@ button.primary:hover {
   background: #1765cc;
 }
 
+button.danger {
+  background: #b3261e;
+}
+
+button.danger:hover {
+  background: #8c1d18;
+}
+
+button.danger.confirming {
+  background: #d93025;
+}
+
 #status {
   white-space: pre-line;
   padding: 8px 10px;

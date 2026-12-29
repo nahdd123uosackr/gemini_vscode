@@ -10,6 +10,7 @@ const TOKENS_KEY = "geminiWeb.initTokens";
 const TOKENS_AT_KEY = "geminiWeb.initTokensAt";
 const API_KEY_KEY = "geminiWeb.apiKey";
 const PAIRING_KEY = "geminiWeb.pairingToken";
+const EXPIRY_KEY = "geminiWeb.sessionExpiry";
 
 /** Session secrets live in VS Code SecretStorage (OS keychain), never in settings. */
 export class SessionStore {
@@ -79,11 +80,35 @@ export class SessionStore {
     return (await this.hasWebSession()) || Boolean(await this.getApiKey());
   }
 
+  async getSessionExpiry(): Promise<number | undefined> {
+    const raw = await this.secrets.get(EXPIRY_KEY);
+    const value = raw ? Number(raw) : NaN;
+    return Number.isFinite(value) && value > 0 ? value : undefined;
+  }
+
+  async setSessionExpiry(expiry: number | undefined): Promise<void> {
+    if (expiry && Number.isFinite(expiry) && expiry > 0) {
+      await this.secrets.store(EXPIRY_KEY, String(Math.floor(expiry)));
+    } else {
+      await this.secrets.delete(EXPIRY_KEY);
+    }
+  }
+
+  /** Deletes only the web session (cookies, bootstrap tokens, expiry); keeps the API key. */
+  async clearWebSession(): Promise<void> {
+    await this.secrets.delete(COOKIES_KEY);
+    await this.secrets.delete(TOKENS_KEY);
+    await this.secrets.delete(TOKENS_AT_KEY);
+    await this.secrets.delete(EXPIRY_KEY);
+    this.fire();
+  }
+
   async clearAll(): Promise<void> {
     await this.secrets.delete(COOKIES_KEY);
     await this.secrets.delete(TOKENS_KEY);
     await this.secrets.delete(TOKENS_AT_KEY);
     await this.secrets.delete(API_KEY_KEY);
+    await this.secrets.delete(EXPIRY_KEY);
     await this.secrets.delete(PAIRING_KEY); // legacy v0.1 pairing token
     this.fire();
   }

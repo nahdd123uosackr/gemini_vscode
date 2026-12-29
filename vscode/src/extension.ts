@@ -1,35 +1,99 @@
 import * as vscode from "vscode";
 import { AUTH_PROVIDER_ID, GeminiAuthProvider } from "./auth.js";
+import { AutoCommitManager } from "./autoCommit.js";
+import { registerChatParticipant } from "./chatParticipant.js";
 import { openSignInPage, registerCommands } from "./commands.js";
+import { registerEditorCodeActions, registerEditorCommands } from "./editor.js";
+import { GeminiInlineCompletionProvider } from "./inlineCompletions.js";
+import { Logger } from "./logger.js";
+import { PendingEditManager } from "./pendingEdits.js";
+import { ProjectIndexService } from "./projectIndexService.js";
 import { GeminiChatProvider } from "./provider.js";
+import { ReviewService } from "./review.js";
 import { LocalServer } from "./server.js";
+import { SessionMonitor } from "./sessionMonitor.js";
 import { SessionStore } from "./store.js";
 import { GeminiTaskSessions } from "./taskSessions.js";
+import { TerminalHistoryService } from "./terminalHistory.js";
+import { registerWorkspaceTools } from "./workspaceTools.js";
 
 export function activate(context: vscode.ExtensionContext): void {
   const output = vscode.window.createOutputChannel("Gemini Web");
+  const logger = new Logger(output);
   const log = (message: string): void => {
-    const time = new Date().toLocaleTimeString("en-GB", { hour12: false });
-    output.appendLine(`[${time}] ${message}`);
+    logger.log(message);
   };
 
   const store = new SessionStore(context.secrets);
   const server = new LocalServer(store, log);
-  const commandCtx = { store, server, log, showLog: () => output.show(true) };
-  const provider = new GeminiChatProvider(store, server, log);
+  const pending = new PendingEditManager(log);
+  const terminal = new TerminalHistoryService(log);
+  const index = new ProjectIndexService(log);
+  const provider = new GeminiChatProvider(store, server, log, context.globalState);
+  provider.setProjectContextProvider((query) => index.contextFor(query));
 
+  const editorDeps = { store, server, log, pending };
+  const review = new ReviewService(editorDeps);
+  const toolDeps = { store, server, log, index, pending, terminal };
+  const workspaceTools = registerWorkspaceTools(toolDeps);
+  const ownToolNames = new Set(workspaceTools.toolNames);
+  provider.setExtraToolsProvider(() =>
+    vscode.lm.tools.filter((tool) => ownToolNames.has(tool.name)),
+  );
+
+  const autoCommit = new AutoCommitManager({
+    store,
+    server,
+    log,
+    pending,
+    state: context.workspaceState,
+  });
+
+  const commandCtx = {
+    store,
+    server,
+    log,
+    showLog: () => logger.show(),
+    logger,
+    pending,
+    index,
+    terminal,
+    provider,
+  };
   const auth = new GeminiAuthProvider(store, () => openSignInPage(commandCtx));
   const taskSessions = new GeminiTaskSessions(
     { sessionStore: store, server },
     context.globalState,
     log,
   );
+  const inlineProvider = new GeminiInlineCompletionProvider({ store, server, log });
+
+  const statusBar = vscode.window.createStatusBarItem(
+    vscode.StatusBarAlignment.Right,
+    100,
+  );
+  statusBar.command = "geminiWeb.showMenu";
+  const pendingBar = vscode.window.createStatusBarItem(
+    vscode.StatusBarAlignment.Right,
+    99,
+  );
+  pendingBar.command = "geminiWeb.reviewPendingEdits";
+
   const disposables: vscode.Disposable[] = [
-    output,
+    logger,
     provider,
     store,
     auth,
     taskSessions,
+    pending,
+    terminal,
+    index,
+    review,
+    autoCommit,
+    inlineProvider,
+    statusBar,
+    pendingBar,
+    ...workspaceTools.disposables,
     { dispose: () => void server.dispose() },
     vscode.lm.registerLanguageModelChatProvider("geminiweb", provider),
     vscode.authentication.registerAuthenticationProvider(
@@ -38,47 +102,84 @@ export function activate(context: vscode.ExtensionContext): void {
       auth,
       { supportsMultipleAccounts: false },
     ),
+    vscode.languages.registerInlineCompletionItemProvider(
+      [{ scheme: "file" }, { scheme: "untitled" }],
+      inlineProvider,
+    ),
+    ...registerEditorCommands(editorDeps),
+    ...registerEditorCodeActions(editorDeps),
+    registerChatParticipant({ store, server, log, terminal }),
     ...registerCommands(commandCtx),
   ];
-
-  const statusBar = vscode.window.createStatusBarItem(
-    vscode.StatusBarAlignment.Right,
-    100,
-  );
-  statusBar.command = "geminiWeb.signInBrowser";
-  disposables.push(statusBar);
 
   const updateStatusBar = (): void => {
     void (async () => {
       const hasSession = await store.hasWebSession();
       const hasApiKey = Boolean(await store.getApiKey());
+      const expiry = await store.getSessionExpiry();
+      const tokens = await store.getTokens();
+      const deep = logger.deepEnabled;
+      const pendingCount = pending.count;
       const md = new vscode.MarkdownString();
       md.appendMarkdown("**Gemini Web (unofficial)**\n\n");
-      md.appendMarkdown(
-        `- Web session: ${hasSession ? "synced" : "not synced"}\n`,
-      );
+      md.appendMarkdown(`- Web session: ${hasSession ? "synced" : "not synced"}\n`);
+      if (hasSession) {
+        md.appendMarkdown(`- Account: ${tokens?.email ?? "unknown"}\n`);
+        if (expiry) {
+          const delta = expiry - Date.now();
+          md.appendMarkdown(
+            `- Cookie expiry: ${
+              delta > 0 ? `in ${Math.round(delta / 60_000)} min` : "expired"
+            }\n`,
+          );
+        }
+      }
       md.appendMarkdown(`- API key: ${hasApiKey ? "set" : "not set"}\n`);
       md.appendMarkdown(
         `- Browser relay: ${server.relayConnected ? "connected" : "disconnected"}\n`,
       );
-      md.appendMarkdown(`- Local server: 127.0.0.1:${server.port}\n\n`);
-      md.appendMarkdown("Click to sign in with the browser.");
+      md.appendMarkdown(`- Local server: 127.0.0.1:${server.port}\n`);
+      md.appendMarkdown(`- Pending edits: ${pendingCount}\n`);
+      md.appendMarkdown(`- Project index: ${index.fileCount} file(s)\n`);
+      md.appendMarkdown(`- Deep debug: ${deep ? "on" : "off"}\n\n`);
+      md.appendMarkdown("Click for the Gemini Web quick menu.");
       statusBar.tooltip = md;
       if (hasSession || hasApiKey) {
-        statusBar.text = "$(sparkle) Gemini Web";
+        statusBar.text = `$(sparkle) Gemini Web${deep ? " $(bug)" : ""}${pendingCount > 0 ? ` $(diff) ${pendingCount}` : ""}`;
       } else {
-        statusBar.text = "$(sparkle) Gemini Web: sign in";
+        statusBar.text = `$(sparkle) Gemini Web: sign in${deep ? " $(bug)" : ""}`;
       }
       statusBar.show();
+      void vscode.commands.executeCommand("setContext", "geminiWeb.hasPendingEdits", pendingCount > 0);
+      if (pendingCount > 0) {
+        pendingBar.text = `$(diff) ${pendingCount} pending`;
+        pendingBar.tooltip = `${pendingCount} Gemini edit(s) waiting for review — click to review (Keep/Undo).`;
+        pendingBar.show();
+      } else {
+        pendingBar.hide();
+      }
     })();
   };
 
-  disposables.push(store.onDidChange(updateStatusBar));
+  const sessionMonitor = new SessionMonitor(store, log, updateStatusBar);
   disposables.push(
+    sessionMonitor,
+    store.onDidChange(updateStatusBar),
+    pending.onDidChangePending(updateStatusBar),
     vscode.workspace.onDidChangeConfiguration((event) => {
-      if (event.affectsConfiguration("geminiWeb")) provider.refresh();
+      if (event.affectsConfiguration("geminiWeb")) {
+        provider.refresh();
+        updateStatusBar();
+      }
     }),
+    {
+      dispose: () => {
+        if (statusInterval) clearInterval(statusInterval);
+      },
+    },
   );
+  let statusInterval: ReturnType<typeof setInterval> | undefined;
+  statusInterval = setInterval(updateStatusBar, 30_000);
   context.subscriptions.push(...disposables);
 
   if (taskSessions.register()) {
@@ -88,6 +189,9 @@ export function activate(context: vscode.ExtensionContext): void {
   // Announce the model list right away so the Copilot Chat picker picks the
   // models up on install, before any sign-in/sync has happened.
   queueMicrotask(() => provider.refresh());
+  void index.initialize().catch((error: unknown) => {
+    log(`Project index initialization failed: ${error instanceof Error ? error.message : String(error)}`);
+  });
 
   const preferredPort = vscode.workspace
     .getConfiguration("geminiWeb")
@@ -107,8 +211,9 @@ export function activate(context: vscode.ExtensionContext): void {
       );
     });
   updateStatusBar();
+  void sessionMonitor.check();
 }
 
 export function deactivate(): void {
-  // Subscriptions (including the server wrapper below) are disposed by VS Code.
+  // Subscriptions are disposed by VS Code.
 }

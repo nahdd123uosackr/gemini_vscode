@@ -186,6 +186,7 @@ function shellOf(entries: readonly ToolCatalogEntry[]): FencedShellSpec | undefi
 
 function toolPriority(name: string): number {
   if (name === "task_complete") return 1000;
+  if (/^gemini_/i.test(name)) return 700;
   if (/^(view|read_file|read|bash|sh|shell|terminal|run_in_terminal|edit|replace|create|write|grep|glob|ls|list|task|todo|browser|web|fetch)/i.test(name)) {
     return 500;
   }

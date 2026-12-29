@@ -32,6 +32,8 @@ export const RELAY_SYNC_COOLDOWN_MS = 30_000;
 export interface SyncPayload {
   cookies?: SessionCookies;
   tokens?: InitTokens;
+  /** Earliest session-cookie expiry (epoch ms), when the browser reports one. */
+  expiresAt?: number;
   source?: string;
 }
 

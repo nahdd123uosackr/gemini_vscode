@@ -49,7 +49,7 @@ interface RelayJob {
 }
 
 const MAX_BODY_BYTES = 256 * 1024;
-const SERVER_VERSION = "0.9.11";
+const SERVER_VERSION = "0.10.0";
 /** A browser that polls at least this often counts as connected. */
 const RELAY_FRESH_MS = 45_000;
 const PICKUP_TIMEOUT_MS = 45_000;
@@ -632,6 +632,14 @@ export class LocalServer {
       await this.handleSync(req, res);
       return;
     }
+    if (req.method === "POST" && url.pathname === "/signout") {
+      // Deep sign-out requested by the browser companion: drop the web
+      // session stored in VS Code but keep any Gemini API key.
+      await this.store.clearWebSession();
+      this.log("Web session cleared by browser deep sign-out.");
+      this.sendJson(res, 200, { ok: true });
+      return;
+    }
     if (req.method === "GET" && url.pathname === "/relay/poll") {
       await this.handlePoll(req, res, url);
       return;
@@ -674,6 +682,9 @@ export class LocalServer {
     }
     if (payload.tokens?.at) {
       await this.store.setTokens(payload.tokens);
+    }
+    if (typeof payload.expiresAt === "number" && Number.isFinite(payload.expiresAt)) {
+      await this.store.setSessionExpiry(payload.expiresAt);
     }
     this.log(`Session synced from ${payload.source ?? "browser"}.`);
     this.sendJson(res, 200, { ok: true });

@@ -90,5 +90,26 @@
   "statusAccount": {
     "message": "계정:",
     "description": "활성 계정 상태 접두사"
+  },
+  "statusExpiry": {
+    "message": "쿠키 만료:"
+  },
+  "statusExpired": {
+    "message": "세션 쿠키 만료됨:"
+  },
+  "popupSignOutGoogle": {
+    "message": "Google에서 로그아웃"
+  },
+  "popupSignOutConfirm": {
+    "message": "한 번 더 누르면 Google에서 로그아웃됩니다"
+  },
+  "popupSigningOut": {
+    "message": "로그아웃 중…"
+  },
+  "popupSignedOut": {
+    "message": "로그아웃됨"
+  },
+  "popupSignOutFailed": {
+    "message": "로그아웃 실패:"
   }
 }

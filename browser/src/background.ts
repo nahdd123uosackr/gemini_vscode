@@ -51,6 +51,13 @@ const RELAY_POST_TIMEOUT_MS = 10_000;
 const RELAY_POST_ATTEMPTS = 4;
 const HEARTBEAT_POST_GAP_MS = 25_000;
 const SYNC_STATE_KEY = "gw_syncState";
+const EXPIRY_KEY = "gw_expiresAt";
+const LAST_RENEW_KEY = "gw_lastRenewAt";
+const RENEW_WINDOW_MS = 24 * 60 * 60 * 1000;
+const RENEW_MIN_INTERVAL_MS = 60 * 60 * 1000;
+const RENEW_TAB_TIMEOUT_MS = 20_000;
+const RENEW_SETTLE_MS = 2_000;
+let renewing = false;
 
 interface SyncState {
   lastAttemptAt?: number;
@@ -79,6 +86,26 @@ async function setStatus(partial: Partial<Status>): Promise<void> {
   if (partial.lastSyncAt !== undefined) data.gw_lastSyncAt = partial.lastSyncAt;
   if (partial.lastError !== undefined) data.gw_lastError = partial.lastError;
   await chrome.storage.local.set(data);
+}
+
+async function setBadgeFor(hasSession: boolean, expiry?: number): Promise<void> {
+  const expired = hasSession && expiry !== undefined && expiry <= Date.now();
+  try {
+    if (!hasSession || expired) {
+      await chrome.action.setBadgeBackgroundColor({ color: "#E8332E" });
+      await chrome.action.setBadgeText({ text: "!" });
+      await chrome.action.setTitle({
+        title: expired
+          ? "Gemini Web: session expired — sign in and sync"
+          : "Gemini Web: sign in to gemini.google.com",
+      });
+    } else {
+      await chrome.action.setBadgeText({ text: "" });
+      await chrome.action.setTitle({ title: "Gemini Web for VS Code" });
+    }
+  } catch {
+    // Badge APIs are best-effort (e.g. during extension unload).
+  }
 }
 
 async function readHealth(port: number): Promise<unknown> {
@@ -184,7 +211,7 @@ async function putSyncState(state: SyncState): Promise<void> {
   await chrome.storage.local.set({ [SYNC_STATE_KEY]: state });
 }
 
-async function collectCookies(): Promise<SessionCookies> {
+async function collectSessionData(): Promise<{ cookies: SessionCookies; expiresAt?: number }> {
   // __Secure-1PSID lives on the parent .google.com domain, so a URL query
   // scoped to gemini.google.com (and a host permission for only that host)
   // hides it from chrome.cookies. Query both and merge.
@@ -192,7 +219,21 @@ async function collectCookies(): Promise<SessionCookies> {
     chrome.cookies.getAll({ url: "https://gemini.google.com/" }),
     chrome.cookies.getAll({ domain: "google.com" }),
   ]);
-  return pickSessionCookies([...byDomain, ...byUrl]);
+  const all = [...byDomain, ...byUrl];
+  const cookies = pickSessionCookies(all);
+  let expiresAt: number | undefined;
+  for (const cookie of all) {
+    if (!(SESSION_COOKIE_NAMES as readonly string[]).includes(cookie.name)) continue;
+    if (typeof cookie.expirationDate === "number" && Number.isFinite(cookie.expirationDate)) {
+      const ms = Math.floor(cookie.expirationDate * 1000);
+      if (!expiresAt || ms < expiresAt) expiresAt = ms;
+    }
+  }
+  return { cookies, expiresAt };
+}
+
+async function collectCookies(): Promise<SessionCookies> {
+  return (await collectSessionData()).cookies;
 }
 
 function cookieHeader(cookies: SessionCookies): string {
@@ -202,15 +243,19 @@ function cookieHeader(cookies: SessionCookies): string {
 }
 
 async function syncCookies(force = false): Promise<{ ok: boolean; error?: string }> {
-  const cookies = await collectCookies();
+  const { cookies, expiresAt } = await collectSessionData();
   if (!cookies["__Secure-1PSID"]) {
+    await chrome.storage.local.remove([EXPIRY_KEY]);
+    await setBadgeFor(false);
     await setStatus({
       lastError:
         "Not signed in: no __Secure-1PSID cookie readable for google.com. Sign in at gemini.google.com in this browser profile, then sync again.",
     });
     return { ok: false, error: "not-signed-in" };
   }
-  const stamp = `cookies:${fingerprint(cookieHeader(cookies))}`;
+  await chrome.storage.local.set({ [EXPIRY_KEY]: expiresAt ?? 0 });
+  await setBadgeFor(true, expiresAt);
+  const stamp = `cookies:${fingerprint(cookieHeader(cookies))}:${expiresAt ?? 0}`;
   const now = Date.now();
   const state = await getSyncState();
   // Already synced this exact session: avoid a POST every heartbeat.
@@ -227,7 +272,7 @@ async function syncCookies(force = false): Promise<{ ok: boolean; error?: string
     return { ok: false, error: "cooldown" };
   }
   await putSyncState({ ...state, lastAttemptAt: now });
-  const ok = await postSync({ cookies, source: "chrome-extension" });
+  const ok = await postSync({ cookies, expiresAt, source: "chrome-extension" });
   const latest = await getSyncState();
   if (ok) {
     await putSyncState({
@@ -243,7 +288,12 @@ async function syncCookies(force = false): Promise<{ ok: boolean; error?: string
 }
 
 async function syncTokens(tokens: InitTokens, source: string): Promise<boolean> {
-  return postSync({ tokens, source });
+  const stored = await chrome.storage.local.get([EXPIRY_KEY]);
+  const expiresAt =
+    typeof stored[EXPIRY_KEY] === "number" && stored[EXPIRY_KEY] > 0
+      ? (stored[EXPIRY_KEY] as number)
+      : undefined;
+  return postSync({ tokens, expiresAt, source });
 }
 
 async function ensureTokens(force = false, signal?: AbortSignal): Promise<InitTokens> {
@@ -694,9 +744,100 @@ function ensurePolling(): void {
   });
 }
 
+/**
+ * Refresh the Google session cookie before it expires by loading
+ * gemini.google.com in a short-lived background tab (Google renews the
+ * session cookies on the response). Rate-limited so a stuck session does
+ * not open tabs repeatedly; users' own tabs are never reloaded.
+ */
+async function renewSessionIfNeeded(expiresAt: number | undefined): Promise<void> {
+  if (renewing || !expiresAt) return;
+  const now = Date.now();
+  if (expiresAt <= now || expiresAt - now > RENEW_WINDOW_MS) return;
+  const stored = await chrome.storage.local.get([LAST_RENEW_KEY]);
+  const last = typeof stored[LAST_RENEW_KEY] === "number" ? (stored[LAST_RENEW_KEY] as number) : 0;
+  if (now - last < RENEW_MIN_INTERVAL_MS) return;
+  renewing = true;
+  await chrome.storage.local.set({ [LAST_RENEW_KEY]: now });
+  try {
+    const tab = await chrome.tabs.create({
+      url: `https://gemini.google.com/app?hl=en&u=${await getSelectedAuthuser()}`,
+      active: false,
+    });
+    const tabId = tab.id;
+    if (tabId === undefined) return;
+    try {
+      await waitForTabComplete(tabId, RENEW_TAB_TIMEOUT_MS);
+      await sleep(RENEW_SETTLE_MS);
+    } finally {
+      await chrome.tabs.remove(tabId).catch(() => {
+        // Tab already closed.
+      });
+    }
+    await syncCookies(true);
+    console.log("[gemini-web] proactive session renewal attempt finished");
+  } catch (error) {
+    console.warn("[gemini-web] proactive session renewal failed:", error);
+  } finally {
+    renewing = false;
+  }
+}
+
 async function heartbeat(): Promise<void> {
-  await syncCookies();
+  const sync = await syncCookies();
+  if (sync.ok) {
+    const stored = await chrome.storage.local.get([EXPIRY_KEY]);
+    const expiry =
+      typeof stored[EXPIRY_KEY] === "number" && stored[EXPIRY_KEY] > 0
+        ? (stored[EXPIRY_KEY] as number)
+        : undefined;
+    await renewSessionIfNeeded(expiry);
+  }
   ensurePolling();
+}
+
+/** Deep sign-out: remove google.com cookies and local extension session data, then clear VS Code's web session too. */
+async function deepSignOut(): Promise<{ ok: boolean; cookiesRemoved: number; vscodeCleared: boolean }> {
+  const cookies = await chrome.cookies.getAll({ domain: "google.com" }).catch(() => []);
+  let cookiesRemoved = 0;
+  for (const cookie of cookies) {
+    const host = cookie.domain.replace(/^\./, "");
+    const scheme = cookie.secure ? "https" : "http";
+    const url = `${scheme}://${host}${cookie.path || "/"}`;
+    try {
+      await chrome.cookies.remove({ url, name: cookie.name, storeId: cookie.storeId });
+      cookiesRemoved += 1;
+    } catch {
+      // Some cookies are partitioned or already gone.
+    }
+  }
+  await chrome.storage.local.remove([
+    "gw_tokens",
+    "gw_tokensAt",
+    SYNC_STATE_KEY,
+    "gw_lastSyncAt",
+    "gw_lastError",
+    EXPIRY_KEY,
+    LAST_RENEW_KEY,
+    SELECTED_ACCOUNT_KEY,
+  ]);
+  await setBadgeFor(false);
+  let vscodeCleared = false;
+  try {
+    const port = await locateServerPort();
+    if (port) {
+      const response = await fetch(`http://127.0.0.1:${port}/signout`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+        signal: AbortSignal.timeout(10_000),
+      });
+      vscodeCleared = response.ok;
+    }
+  } catch {
+    // VS Code may be closed; local browser sign-out still succeeded.
+  }
+  return { ok: true, cookiesRemoved, vscodeCleared };
 }
 
 async function bootstrap(): Promise<void> {
@@ -789,14 +930,30 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       sendResponse({ ok: true });
       return;
     }
+    if (message?.type === "signOutGoogle") {
+      try {
+        sendResponse(await deepSignOut());
+      } catch (error) {
+        sendResponse({
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      return;
+    }
     if (message?.type === "getStatus") {
       const stored = await chrome.storage.local.get([
         "gw_serverPort",
         "gw_lastSyncAt",
         "gw_lastError",
         "gw_tokens",
+        EXPIRY_KEY,
       ]);
-      const cookies = await collectCookies();
+      const { cookies, expiresAt: cookieExpiry } = await collectSessionData();
+      const storedExpiry =
+        typeof stored[EXPIRY_KEY] === "number" && stored[EXPIRY_KEY] > 0
+          ? (stored[EXPIRY_KEY] as number)
+          : undefined;
       const tokens = stored.gw_tokens as InitTokens | undefined;
       sendResponse({
         port: stored.gw_serverPort ?? 0,
@@ -806,6 +963,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         lastError: stored.gw_lastError ?? "",
         accountIndex: await getSelectedAuthuser(),
         accountEmail: tokens?.email ?? "",
+        expiresAt: cookieExpiry ?? storedExpiry,
       });
     }
   })();

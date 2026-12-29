@@ -1,7 +1,7 @@
 {
   "name": "gemini-web-vscode",
   "displayName": "Gemini Web for VS Code (unofficial)",
-  "version": "0.9.11",
+  "version": "0.10.0",
   "description": "Use your gemini.google.com session (Google AI Free / Pro / Ultra) as chat models in VS Code Copilot Chat. No API key needed. Unofficial; not affiliated with Google.",
   "publisher": "nahdd123uosackr",
   "license": "MIT",
@@ -85,39 +85,249 @@
     "commands": [
       {
         "command": "geminiWeb.signInBrowser",
-        "title": "Gemini Web: Sign in with Browser"
+        "title": "Sign in with Browser",
+        "category": "Gemini Web"
       },
       {
         "command": "geminiWeb.pasteCookies",
-        "title": "Gemini Web: Paste Session Cookies"
+        "title": "Paste Session Cookies",
+        "category": "Gemini Web"
       },
       {
         "command": "geminiWeb.setApiKey",
-        "title": "Gemini Web: Set Gemini API Key"
+        "title": "Set Gemini API Key",
+        "category": "Gemini Web"
       },
       {
         "command": "geminiWeb.clearApiKey",
-        "title": "Gemini Web: Clear Gemini API Key"
+        "title": "Clear Gemini API Key",
+        "category": "Gemini Web"
       },
       {
         "command": "geminiWeb.signOut",
-        "title": "Gemini Web: Sign Out"
+        "title": "Sign Out",
+        "category": "Gemini Web"
       },
       {
         "command": "geminiWeb.testConnection",
-        "title": "Gemini Web: Test Connection"
+        "title": "Test Connection",
+        "category": "Gemini Web"
       },
       {
         "command": "geminiWeb.connectionStatus",
-        "title": "Gemini Web: Show Connection Status"
+        "title": "Show Connection Status",
+        "category": "Gemini Web"
+      },
+      {
+        "command": "geminiWeb.tokenStatus",
+        "title": "Token Status",
+        "category": "Gemini Web"
       },
       {
         "command": "geminiWeb.openWeb",
-        "title": "Gemini Web: Open gemini.google.com"
+        "title": "Open gemini.google.com",
+        "category": "Gemini Web"
       },
       {
         "command": "geminiWeb.showLog",
-        "title": "Gemini Web: Show Debug Log"
+        "title": "Show Log (Diagnostics)",
+        "category": "Gemini Web",
+        "icon": "$(output)"
+      },
+      {
+        "command": "geminiWeb.showMenu",
+        "title": "Show Quick Menu",
+        "category": "Gemini Web",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "geminiWeb.toggleDeepDebug",
+        "title": "Toggle Deep Debug Mode",
+        "category": "Gemini Web"
+      },
+      {
+        "command": "geminiWeb.exportLog",
+        "title": "Export Log (.txt)",
+        "category": "Gemini Web"
+      },
+      {
+        "command": "geminiWeb.clearLog",
+        "title": "Clear Log",
+        "category": "Gemini Web"
+      },
+      {
+        "command": "geminiWeb.selectLanguage",
+        "title": "Change Language",
+        "category": "Gemini Web"
+      },
+      {
+        "command": "geminiWeb.refreshModels",
+        "title": "Update Models",
+        "category": "Gemini Web"
+      },
+      {
+        "command": "geminiWeb.editCode",
+        "title": "Edit Code…",
+        "category": "Gemini Web",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "geminiWeb.explainCode",
+        "title": "Explain Code",
+        "category": "Gemini Web"
+      },
+      {
+        "command": "geminiWeb.askAboutCode",
+        "title": "Ask About This Code…",
+        "category": "Gemini Web"
+      },
+      {
+        "command": "geminiWeb.fixCode",
+        "title": "Fix Code",
+        "category": "Gemini Web"
+      },
+      {
+        "command": "geminiWeb.documentCode",
+        "title": "Document Code",
+        "category": "Gemini Web"
+      },
+      {
+        "command": "geminiWeb.generateTests",
+        "title": "Generate Tests",
+        "category": "Gemini Web"
+      },
+      {
+        "command": "geminiWeb.fixAllProblems",
+        "title": "Fix All Problems in This File",
+        "category": "Gemini Web"
+      },
+      {
+        "command": "geminiWeb.fixProblem",
+        "title": "Fix This Problem",
+        "category": "Gemini Web"
+      },
+      {
+        "command": "geminiWeb.reviewCode",
+        "title": "Review Code",
+        "category": "Gemini Web"
+      },
+      {
+        "command": "geminiWeb.reviewChanges",
+        "title": "Review Changes with Gemini Web",
+        "category": "Gemini Web"
+      },
+      {
+        "command": "geminiWeb.clearReviewComments",
+        "title": "Clear All Review Comments",
+        "category": "Gemini Web"
+      },
+      {
+        "command": "geminiWeb.review.applyFix",
+        "title": "Apply Review Fix",
+        "category": "Gemini Web"
+      },
+      {
+        "command": "geminiWeb.review.dismiss",
+        "title": "Dismiss Review Comment",
+        "category": "Gemini Web"
+      },
+      {
+        "command": "geminiWeb.review.clear",
+        "title": "Clear Review Comments",
+        "category": "Gemini Web"
+      },
+      {
+        "command": "geminiWeb.generateCommitMessage",
+        "title": "Generate Commit Message",
+        "category": "Gemini Web",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "geminiWeb.toggleAutoCommit",
+        "title": "Turn Auto-commit On/Off",
+        "category": "Gemini Web"
+      },
+      {
+        "command": "geminiWeb.autoCommitNow",
+        "title": "Auto-commit: Check Now",
+        "category": "Gemini Web"
+      },
+      {
+        "command": "geminiWeb.undoAutoCommit",
+        "title": "Undo Last Auto-commit",
+        "category": "Gemini Web"
+      },
+      {
+        "command": "geminiWeb.autoCommitMenu",
+        "title": "Auto-commit Menu",
+        "category": "Gemini Web"
+      },
+      {
+        "command": "geminiWeb.toggleInlineCompletions",
+        "title": "Toggle Inline Completions",
+        "category": "Gemini Web"
+      },
+      {
+        "command": "geminiWeb.triggerInlineCompletion",
+        "title": "Trigger Inline Completion",
+        "category": "Gemini Web"
+      },
+      {
+        "command": "geminiWeb.searchProject",
+        "title": "Search the Project…",
+        "category": "Gemini Web",
+        "icon": "$(search)"
+      },
+      {
+        "command": "geminiWeb.showProjectMap",
+        "title": "Show Project Map",
+        "category": "Gemini Web"
+      },
+      {
+        "command": "geminiWeb.rebuildProjectIndex",
+        "title": "Rebuild Project Index",
+        "category": "Gemini Web"
+      },
+      {
+        "command": "geminiWeb.reviewPendingEdits",
+        "title": "Review Pending Agent Changes",
+        "category": "Gemini Web",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "geminiWeb.keepPendingEdits",
+        "title": "Keep Agent Changes",
+        "category": "Gemini Web"
+      },
+      {
+        "command": "geminiWeb.undoPendingEdits",
+        "title": "Undo Agent Changes",
+        "category": "Gemini Web"
+      },
+      {
+        "command": "geminiWeb.showPendingEditDiff",
+        "title": "Show Pending Edit Diff",
+        "category": "Gemini Web"
+      },
+      {
+        "command": "geminiWeb.nextPendingEdit",
+        "title": "Next Pending Edit",
+        "category": "Gemini Web"
+      },
+      {
+        "command": "geminiWeb.previousPendingEdit",
+        "title": "Previous Pending Edit",
+        "category": "Gemini Web"
+      },
+      {
+        "command": "geminiWeb.discardAllPendingEdits",
+        "title": "Discard All Pending Agent Changes",
+        "category": "Gemini Web"
+      },
+      {
+        "command": "geminiWeb.undoLastAgentEdit",
+        "title": "Undo Last Kept Agent Batch",
+        "category": "Gemini Web"
       }
     ],
     "walkthroughs": [
@@ -183,8 +393,876 @@
           "default": 120000,
           "minimum": 8000,
           "description": "Maximum characters of flattened chat history sent in one web request. Older turns are dropped."
+        },
+        "geminiWeb.debug.deep": {
+          "type": "boolean",
+          "default": false,
+          "description": "Deep debug mode: record detailed request/response traces in the in-memory log (secrets are redacted). Toggle with “Gemini Web: Toggle Deep Debug Mode”; export with “Export Log”."
+        },
+        "geminiWeb.language": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "en",
+            "ko",
+            "es"
+          ],
+          "default": "auto",
+          "description": "Language used for Gemini replies. auto follows VS Code's display language (Korean/Spanish), otherwise mirrors the user's language."
+        },
+        "geminiWeb.editor.model": {
+          "type": "string",
+          "default": "auto",
+          "description": "Model used by editor actions (edit/explain/fix/document/tests/review). Use “auto” for Gemini Auto (or the first API model when only an API key is set), or a model id such as gemini-3-pro."
+        },
+        "geminiWeb.git.model": {
+          "type": "string",
+          "default": "auto",
+          "description": "Model used to generate commit messages and decide auto-commits."
+        },
+        "geminiWeb.web.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Allow the gemini_web_search tool and web research."
+        },
+        "geminiWeb.web.model": {
+          "type": "string",
+          "default": "auto",
+          "description": "Model used by the web search tool."
+        },
+        "geminiWeb.skills.ponytail": {
+          "type": "boolean",
+          "default": true,
+          "description": "Minimal-change working style: reuse existing code and avoid unrequested abstractions."
+        },
+        "geminiWeb.skills.agentSkills": {
+          "type": "boolean",
+          "default": true,
+          "description": "Look for repository instructions/skill files (AGENTS.md, SKILL.md, .github/copilot-instructions.md) and follow them."
+        },
+        "geminiWeb.skills.graphify": {
+          "type": "boolean",
+          "default": true,
+          "description": "When graphify-out/graph.json exists in the workspace, use it as a code map before broad file scans."
+        },
+        "geminiWeb.index.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Maintain a local project index for search, project map and automatic context."
+        },
+        "geminiWeb.index.maxFiles": {
+          "type": "number",
+          "default": 5000,
+          "minimum": 100,
+          "maximum": 50000,
+          "description": "Maximum number of workspace files kept in the local index."
+        },
+        "geminiWeb.index.maxFileKB": {
+          "type": "number",
+          "default": 256,
+          "minimum": 16,
+          "maximum": 4096,
+          "description": "Files larger than this are not indexed."
+        },
+        "geminiWeb.index.exclude": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Additional glob patterns to exclude from the project index, e.g. **/fixtures/**."
+        },
+        "geminiWeb.context.autoRetrieve": {
+          "type": "boolean",
+          "default": true,
+          "description": "Add a short project map and the most relevant code snippets from the local index to every chat request."
+        },
+        "geminiWeb.context.maxChars": {
+          "type": "number",
+          "default": 8000,
+          "minimum": 1000,
+          "maximum": 40000,
+          "description": "Maximum characters of local project context added to a chat request."
+        },
+        "geminiWeb.models.custom": {
+          "type": "array",
+          "default": [],
+          "description": "Extra Gemini web models: objects with id, name, headerId, capacityTail, modelNumber (and optional detail, family, extendedThinking, thinkMode, premium, maxInputTokens).",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "name",
+              "headerId",
+              "capacityTail",
+              "modelNumber"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "headerId": {
+                "type": "string"
+              },
+              "capacityTail": {
+                "type": "number"
+              },
+              "modelNumber": {
+                "type": "number"
+              },
+              "detail": {
+                "type": "string"
+              },
+              "family": {
+                "type": "string"
+              },
+              "extendedThinking": {
+                "type": "boolean"
+              },
+              "thinkMode": {
+                "type": "number"
+              },
+              "premium": {
+                "type": "boolean"
+              },
+              "maxInputTokens": {
+                "type": "number"
+              }
+            }
+          }
+        },
+        "geminiWeb.chat.maxDurationMinutes": {
+          "type": "number",
+          "default": 8,
+          "minimum": 0,
+          "maximum": 60,
+          "description": "Wall-clock limit for each sub-agent task in minutes (0 = no limit)."
+        },
+        "geminiWeb.subagents.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Allow gemini_spawn_agents delegation to sub-agents."
+        },
+        "geminiWeb.subagents.maxConcurrent": {
+          "type": "number",
+          "default": 3,
+          "minimum": 1,
+          "maximum": 6,
+          "description": "Maximum sub-agents running at the same time."
+        },
+        "geminiWeb.subagents.maxSteps": {
+          "type": "number",
+          "default": 6,
+          "minimum": 1,
+          "maximum": 20,
+          "description": "Maximum tool-calling rounds per sub-agent before returning a partial summary."
+        },
+        "geminiWeb.subagents.model": {
+          "type": "string",
+          "default": "auto",
+          "description": "Model used for sub-agents."
+        },
+        "geminiWeb.autoCommit.enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable idle-based auto-commit for this workspace (toggle with “Turn Auto-commit On/Off”)."
+        },
+        "geminiWeb.autoCommit.mode": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "confirm"
+          ],
+          "default": "auto",
+          "description": "auto commits directly (with Undo); confirm proposes the commit and asks first."
+        },
+        "geminiWeb.autoCommit.idleSeconds": {
+          "type": "number",
+          "default": 120,
+          "minimum": 20,
+          "maximum": 3600,
+          "description": "Seconds without edits, saves or git changes before auto-commit looks at the changes."
+        },
+        "geminiWeb.autoCommit.minIntervalMinutes": {
+          "type": "number",
+          "default": 5,
+          "minimum": 0,
+          "maximum": 120,
+          "description": "Minimum minutes since the last commit before auto-commit tries again (0 = no minimum)."
+        },
+        "geminiWeb.autoCommit.waitForErrors": {
+          "type": "boolean",
+          "default": true,
+          "description": "Wait while changed files have Problems errors."
+        },
+        "geminiWeb.autoCommit.model": {
+          "type": "string",
+          "default": "auto",
+          "description": "Model used by auto-commit decisions."
+        },
+        "geminiWeb.inlineCompletions.enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable Gemini ghost-text inline completions. Off by default because each suggestion consumes web quota."
+        },
+        "geminiWeb.inlineCompletions.triggerMode": {
+          "type": "string",
+          "enum": [
+            "automatic",
+            "manual"
+          ],
+          "default": "automatic",
+          "description": "automatic suggests after a typing pause; manual only on explicit trigger (Alt+\\)."
+        },
+        "geminiWeb.inlineCompletions.debounceMs": {
+          "type": "number",
+          "default": 350,
+          "minimum": 0,
+          "maximum": 2000,
+          "description": "Typing pause before requesting an automatic suggestion."
+        },
+        "geminiWeb.inlineCompletions.maxLines": {
+          "type": "number",
+          "default": 6,
+          "minimum": 1,
+          "maximum": 20,
+          "description": "Maximum lines per inline completion."
+        },
+        "geminiWeb.inlineCompletions.timeoutMs": {
+          "type": "number",
+          "default": 8000,
+          "minimum": 1000,
+          "maximum": 30000,
+          "description": "Discard an inline completion request after this many milliseconds."
+        },
+        "geminiWeb.inlineCompletions.model": {
+          "type": "string",
+          "default": "auto",
+          "description": "Model used for inline completions."
+        },
+        "geminiWeb.inlineCompletions.disabledLanguages": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "scminput",
+            "plaintext"
+          ],
+          "description": "Language ids where inline completions never trigger automatically."
+        },
+        "geminiWeb.notifications.tokenExpiry": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show a warning when the synced Gemini web session cookie is about to expire or has expired."
         }
       }
-    }
+    },
+    "submenus": [
+      {
+        "id": "geminiWeb.editor",
+        "label": "Gemini Web"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "submenu": "geminiWeb.editor",
+          "group": "geminiWeb@1",
+          "when": "editorTextFocus"
+        }
+      ],
+      "geminiWeb.editor": [
+        {
+          "command": "geminiWeb.editCode",
+          "group": "0_edit@1",
+          "when": "!editorReadonly"
+        },
+        {
+          "command": "geminiWeb.explainCode",
+          "group": "1_ask@1"
+        },
+        {
+          "command": "geminiWeb.askAboutCode",
+          "group": "1_ask@2"
+        },
+        {
+          "command": "geminiWeb.reviewCode",
+          "group": "1_ask@3"
+        },
+        {
+          "command": "geminiWeb.fixCode",
+          "group": "2_change@1",
+          "when": "!editorReadonly"
+        },
+        {
+          "command": "geminiWeb.documentCode",
+          "group": "2_change@2",
+          "when": "!editorReadonly"
+        },
+        {
+          "command": "geminiWeb.generateTests",
+          "group": "2_change@3"
+        },
+        {
+          "command": "geminiWeb.fixAllProblems",
+          "group": "2_change@4",
+          "when": "!editorReadonly"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "geminiWeb.previousPendingEdit",
+          "group": "navigation@1",
+          "when": "geminiWeb.hasPendingEdits"
+        },
+        {
+          "command": "geminiWeb.nextPendingEdit",
+          "group": "navigation@2",
+          "when": "geminiWeb.hasPendingEdits"
+        },
+        {
+          "command": "geminiWeb.keepPendingEdits",
+          "group": "navigation@3",
+          "when": "geminiWeb.hasPendingEdits"
+        },
+        {
+          "command": "geminiWeb.undoPendingEdits",
+          "group": "navigation@4",
+          "when": "geminiWeb.hasPendingEdits"
+        },
+        {
+          "command": "geminiWeb.showPendingEditDiff",
+          "group": "navigation@5",
+          "when": "geminiWeb.hasPendingEdits"
+        }
+      ],
+      "scm/title": [
+        {
+          "command": "geminiWeb.generateCommitMessage",
+          "group": "navigation@10",
+          "when": "scmProvider == git"
+        },
+        {
+          "command": "geminiWeb.reviewChanges",
+          "group": "navigation@11",
+          "when": "scmProvider == git"
+        },
+        {
+          "command": "geminiWeb.toggleAutoCommit",
+          "group": "1_geminiWeb@1",
+          "when": "scmProvider == git"
+        },
+        {
+          "command": "geminiWeb.autoCommitNow",
+          "group": "1_geminiWeb@2",
+          "when": "scmProvider == git"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "geminiWeb.autoCommitMenu",
+          "when": "false"
+        },
+        {
+          "command": "geminiWeb.review.applyFix",
+          "when": "false"
+        },
+        {
+          "command": "geminiWeb.review.dismiss",
+          "when": "false"
+        },
+        {
+          "command": "geminiWeb.review.clear",
+          "when": "false"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "geminiWeb.editCode",
+        "key": "ctrl+shift+alt+i",
+        "mac": "cmd+shift+alt+i",
+        "when": "editorTextFocus && !editorReadonly"
+      },
+      {
+        "command": "geminiWeb.triggerInlineCompletion",
+        "key": "alt+\\",
+        "when": "editorTextFocus"
+      }
+    ],
+    "languageModelTools": [
+      {
+        "name": "gemini_list_files",
+        "displayName": "Gemini: List Files",
+        "modelDescription": "List files and directories below a workspace-relative path without reading contents. Use it first to discover layout. Skips node_modules/.git/dist/build and similar.",
+        "userDescription": "List workspace files",
+        "toolReferenceName": "geminiListFiles",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(list-tree)",
+        "when": "workspaceFolderCount != 0",
+        "tags": [
+          "geminiweb"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "Optional workspace-relative directory (default: workspace root)."
+            },
+            "depth": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5,
+              "description": "Directory depth to descend (default 2)."
+            },
+            "maxResults": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "description": "Maximum entries (default 200)."
+            }
+          }
+        }
+      },
+      {
+        "name": "gemini_search_text",
+        "displayName": "Gemini: Search Text",
+        "modelDescription": "Search text files under the workspace for a literal string and return short path:line matches. Respects common ignored directories.",
+        "userDescription": "Search workspace text",
+        "toolReferenceName": "geminiSearchText",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(search)",
+        "when": "workspaceFolderCount != 0",
+        "tags": [
+          "geminiweb"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "required": [
+            "query"
+          ],
+          "properties": {
+            "query": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string",
+              "description": "Optional workspace-relative directory or file."
+            },
+            "caseSensitive": {
+              "type": "boolean"
+            },
+            "maxResults": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            }
+          }
+        }
+      },
+      {
+        "name": "gemini_read_file",
+        "displayName": "Gemini: Read File",
+        "modelDescription": "Read a range of lines from a workspace file with line numbers. Use start_line/end_line to page through large files.",
+        "userDescription": "Read workspace file",
+        "toolReferenceName": "geminiReadFile",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(file)",
+        "when": "workspaceFolderCount != 0",
+        "tags": [
+          "geminiweb"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "required": [
+            "path"
+          ],
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "start_line": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "end_line": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      },
+      {
+        "name": "gemini_apply_edits",
+        "displayName": "Gemini: Apply Edits",
+        "modelDescription": "Stage exact search/replace edits, full-file writes or file deletions in the user's Keep/Undo review buffer. Files are NOT written until the user keeps them. For edits, each search string must match exactly once.",
+        "userDescription": "Stage file edits for review",
+        "toolReferenceName": "geminiApplyEdits",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(edit)",
+        "when": "workspaceFolderCount != 0",
+        "tags": [
+          "geminiweb"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "Default path for edit items that omit their own path."
+            },
+            "edits": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "search",
+                  "replace"
+                ],
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "search": {
+                    "type": "string"
+                  },
+                  "replace": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "writes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "path",
+                  "content"
+                ],
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "content": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "deletes": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      {
+        "name": "gemini_get_diagnostics",
+        "displayName": "Gemini: Get Diagnostics",
+        "modelDescription": "Read errors, warnings and info that VS Code already reports for workspace files (read-only; compiles nothing).",
+        "userDescription": "Read workspace diagnostics",
+        "toolReferenceName": "geminiGetDiagnostics",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(warning)",
+        "when": "workspaceFolderCount != 0",
+        "tags": [
+          "geminiweb"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "Optional file or directory to filter."
+            }
+          }
+        }
+      },
+      {
+        "name": "gemini_git_info",
+        "displayName": "Gemini: Git Info",
+        "modelDescription": "Read-only git information: status, working diff, or recent log. Never commits or pushes.",
+        "userDescription": "Read git information",
+        "toolReferenceName": "geminiGitInfo",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(git-branch)",
+        "when": "workspaceFolderCount != 0",
+        "tags": [
+          "geminiweb"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "status",
+                "diff",
+                "log"
+              ],
+              "description": "Default: status."
+            }
+          }
+        }
+      },
+      {
+        "name": "gemini_generate_commit_message",
+        "displayName": "Gemini: Generate Commit Message",
+        "modelDescription": "Generate a Conventional Commits message from the staged or working diff and the repository's recent commit style. Writes it to the Source Control commit box when available; never commits.",
+        "userDescription": "Generate commit message",
+        "toolReferenceName": "geminiGenerateCommitMessage",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(sparkle)",
+        "when": "workspaceFolderCount != 0",
+        "tags": [
+          "geminiweb"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "staged": {
+              "type": "boolean",
+              "description": "Prefer the staged diff when available."
+            }
+          }
+        }
+      },
+      {
+        "name": "gemini_git_commit",
+        "displayName": "Gemini: Git Commit",
+        "modelDescription": "Create a git commit with a validated Conventional Commits message after the user confirms the exact message and file list. Never pushes.",
+        "userDescription": "Create git commit (confirmed)",
+        "toolReferenceName": "geminiGitCommit",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(git-commit)",
+        "when": "workspaceFolderCount != 0",
+        "tags": [
+          "geminiweb"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "required": [
+            "message"
+          ],
+          "properties": {
+            "message": {
+              "type": "string",
+              "description": "Conventional Commits message."
+            },
+            "files": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Optional explicit files; defaults to all changed files."
+            }
+          }
+        }
+      },
+      {
+        "name": "gemini_run_command",
+        "displayName": "Gemini: Run Command",
+        "modelDescription": "Run a shell command in the workspace's real VS Code terminal (shell integration) or captured child process, after the user confirms the exact command. Output is captured and kept as the last terminal command.",
+        "userDescription": "Run workspace command (confirmed)",
+        "toolReferenceName": "geminiRunCommand",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(terminal)",
+        "when": "workspaceFolderCount != 0",
+        "tags": [
+          "geminiweb"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "required": [
+            "command"
+          ],
+          "properties": {
+            "command": {
+              "type": "string"
+            },
+            "cwd": {
+              "type": "string",
+              "description": "Optional workspace-relative working directory."
+            },
+            "timeoutSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 300
+            }
+          }
+        }
+      },
+      {
+        "name": "gemini_last_terminal_command",
+        "displayName": "Gemini: Last Terminal Command",
+        "modelDescription": "Return the last shell-integrated terminal command captured in memory, its exit code and output.",
+        "userDescription": "Read last terminal command",
+        "toolReferenceName": "geminiLastTerminalCommand",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(terminal-view-icon)",
+        "when": "workspaceFolderCount != 0",
+        "tags": [
+          "geminiweb"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      {
+        "name": "gemini_search_project",
+        "displayName": "Gemini: Search Project Index",
+        "modelDescription": "Search the local project index (symbols, imports and identifier-aware BM25) and return ranked file hits with snippets.",
+        "userDescription": "Search project index",
+        "toolReferenceName": "geminiSearchProject",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(search)",
+        "when": "workspaceFolderCount != 0",
+        "tags": [
+          "geminiweb"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "required": [
+            "query"
+          ],
+          "properties": {
+            "query": {
+              "type": "string"
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 30
+            }
+          }
+        }
+      },
+      {
+        "name": "gemini_project_map",
+        "displayName": "Gemini: Project Map",
+        "modelDescription": "Return the project map (languages, top-level groups, entry points, most imported modules, files and symbols), or the outline/importers of one file when path is given.",
+        "userDescription": "Show project structure",
+        "toolReferenceName": "geminiProjectMap",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(map)",
+        "when": "workspaceFolderCount != 0",
+        "tags": [
+          "geminiweb"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "Optional file path for a focused outline."
+            }
+          }
+        }
+      },
+      {
+        "name": "gemini_web_search",
+        "displayName": "Gemini: Web Search",
+        "modelDescription": "Search the web using a separate Gemini web request and return a summary with source URLs.",
+        "userDescription": "Search the web with Gemini",
+        "toolReferenceName": "geminiWebSearch",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(globe)",
+        "when": "workspaceFolderCount != 0",
+        "tags": [
+          "geminiweb"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "required": [
+            "query"
+          ],
+          "properties": {
+            "query": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "name": "gemini_spawn_agents",
+        "displayName": "Gemini: Spawn Sub-agents",
+        "modelDescription": "Delegate one or more bounded tasks to isolated sub-agents that run in parallel with workspace tools and return concise summaries.",
+        "userDescription": "Delegate to sub-agents",
+        "toolReferenceName": "geminiSpawnAgents",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(organization)",
+        "when": "workspaceFolderCount != 0",
+        "tags": [
+          "geminiweb"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "required": [
+            "tasks"
+          ],
+          "properties": {
+            "tasks": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 6,
+              "items": {
+                "type": "object",
+                "required": [
+                  "task"
+                ],
+                "properties": {
+                  "task": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    ],
+    "chatParticipants": [
+      {
+        "id": "gemini-web.assistant",
+        "name": "gemini",
+        "fullName": "Gemini Web",
+        "description": "Ask Gemini Web about your code, edit files with reviewable tools, run tasks with workspace tools, or use /explain, /fix, /doc, /tests and /terminal.",
+        "isSticky": true,
+        "commands": [
+          {
+            "name": "explain",
+            "description": "Explain the selected code or current file"
+          },
+          {
+            "name": "fix",
+            "description": "Fix problems in the selected code (staged for review)"
+          },
+          {
+            "name": "doc",
+            "description": "Add documentation comments to the selected code"
+          },
+          {
+            "name": "tests",
+            "description": "Generate unit tests for the selected code"
+          },
+          {
+            "name": "terminal",
+            "description": "Explain the last terminal command and its output"
+          }
+        ]
+      }
+    ]
   }
 }

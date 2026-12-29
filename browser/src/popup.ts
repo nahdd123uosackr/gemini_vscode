@@ -22,6 +22,7 @@ interface StatusReply {
   lastError: string;
   accountIndex: number;
   accountEmail: string;
+  expiresAt?: number;
 }
 
 interface GoogleAccount {
@@ -39,6 +40,16 @@ interface AccountsReply {
 }
 
 let switchingAccount = false;
+
+function formatRemaining(ms: number): string {
+  const abs = Math.abs(ms);
+  const minutes = Math.floor(abs / 60_000);
+  if (minutes < 1) return `${Math.max(1, Math.round(abs / 1000))}s`;
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return `${hours}h ${minutes % 60}m`;
+  return `${Math.floor(hours / 24)}d ${hours % 24}h`;
+}
 
 function showAccountsMessage(message: string): void {
   const errorEl = el<HTMLDivElement>("accounts-error");
@@ -174,6 +185,13 @@ async function refreshStatus(): Promise<void> {
     reply.hasGoogleSession
       ? chrome.i18n.getMessage("statusGoogleOn")
       : chrome.i18n.getMessage("statusGoogleOff"),
+    ...(reply.hasGoogleSession && reply.expiresAt
+      ? [
+          reply.expiresAt > Date.now()
+            ? `${chrome.i18n.getMessage("statusExpiry")} ${new Date(reply.expiresAt).toLocaleString()} (${formatRemaining(reply.expiresAt - Date.now())})`
+            : `${chrome.i18n.getMessage("statusExpired")} ${new Date(reply.expiresAt).toLocaleString()}`,
+        ]
+      : []),
     reply.lastSyncAt
       ? `${chrome.i18n.getMessage("statusSynced")} ${new Date(reply.lastSyncAt).toLocaleTimeString()}`
       : chrome.i18n.getMessage("statusNotSynced"),
@@ -184,7 +202,55 @@ async function refreshStatus(): Promise<void> {
   statusEl.dataset.ok = ok ? "true" : "false";
 }
 
+function setupSignOutButton(): void {
+  const button = el<HTMLButtonElement>("signout-google");
+  let armed = false;
+  let disarmTimer: ReturnType<typeof setTimeout> | undefined;
+  const reset = (): void => {
+    armed = false;
+    if (disarmTimer) clearTimeout(disarmTimer);
+    disarmTimer = undefined;
+    button.disabled = false;
+    button.classList.remove("confirming");
+    button.textContent = chrome.i18n.getMessage("popupSignOutGoogle");
+  };
+  button.addEventListener("click", () => {
+    if (!armed) {
+      armed = true;
+      button.classList.add("confirming");
+      button.textContent = chrome.i18n.getMessage("popupSignOutConfirm");
+      disarmTimer = setTimeout(reset, 4000);
+      return;
+    }
+    if (disarmTimer) clearTimeout(disarmTimer);
+    button.disabled = true;
+    button.textContent = chrome.i18n.getMessage("popupSigningOut");
+    void (async () => {
+      try {
+        const reply = (await chrome.runtime.sendMessage({ type: "signOutGoogle" })) as {
+          ok: boolean;
+          cookiesRemoved?: number;
+          vscodeCleared?: boolean;
+          error?: string;
+        };
+        if (!reply?.ok) {
+          throw new Error(reply?.error ?? "unknown error");
+        }
+        button.textContent = chrome.i18n.getMessage("popupSignedOut");
+        await Promise.all([refreshAccounts(), refreshStatus()]);
+        setTimeout(reset, 1800);
+      } catch (error) {
+        showAccountsMessage(
+          `${chrome.i18n.getMessage("popupSignOutFailed")} ${error instanceof Error ? error.message : String(error)}`,
+        );
+        reset();
+      }
+    })();
+  });
+}
+
 async function init(): Promise<void> {
+  setupSignOutButton();
   localize();
   el<HTMLButtonElement>("add-account").addEventListener("click", () => {
     void chrome.runtime.sendMessage({ type: "openAccountChooser" });

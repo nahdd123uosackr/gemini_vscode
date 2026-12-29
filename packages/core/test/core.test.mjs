@@ -45,6 +45,25 @@ import {
   repairToolCallPaths,
   ToolCallDecoder,
   streamGeminiWeb,
+  buildEnvironmentBlock,
+  buildLanguageInstruction,
+  renderSkillsPrompt,
+  stripMarkdownFence,
+  cleanCompletionText,
+  extractUrls,
+  parseReviewFindings,
+  isConventionalCommit,
+  cleanCommitMessage,
+  buildProjectIndex,
+  searchProjectIndex,
+  projectMap,
+  fileOutline,
+  retrieveProjectContext,
+  languageForPath,
+  splitIdentifierTerms,
+  extractSymbols,
+  extractImports,
+  resolveImportPath,
 } from "../dist/index.js";
 
 function frame(parts) {
@@ -992,4 +1011,103 @@ test("parseFencedBody supports JSON, key:value, and SEARCH/REPLACE forms", () =>
     parseFencedBody(spec, "path: a.ts\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE"),
     { path: "a.ts", oldString: "old", newString: "new" },
   );
+});
+
+
+test("assistant helpers: environment, language, skills, fences, completions", () => {
+  const env = buildEnvironmentBlock({
+    platform: "linux",
+    shell: "/usr/bin/pwsh",
+    workspaceRoot: "/work/app",
+    date: "2026-12-29",
+  });
+  assert.ok(env.includes("Workspace root: /work/app"));
+  assert.ok(env.includes("PowerShell 5.1"));
+  assert.ok(buildLanguageInstruction("ko", "en-US").includes("Korean"));
+  assert.ok(buildLanguageInstruction("auto", "es-ES").includes("Spanish"));
+  assert.ok(buildLanguageInstruction("auto", "en-US").includes("same language"));
+  const skills = renderSkillsPrompt({ ponytail: true, agentSkills: true, graphify: false });
+  assert.ok(skills.includes("ponytail"));
+  assert.ok(skills.includes("AGENTS.md"));
+  assert.ok(!skills.includes("graphify-out"));
+  assert.equal(stripMarkdownFence("```ts\nconst x = 1;\n```"), "const x = 1;");
+  assert.equal(cleanCompletionText("Sure, here you go:\n```ts\nreturn a + b;\n```", 6), "return a + b;");
+  assert.equal(cleanCompletionText("one\ntwo\nthree", 2), "one\ntwo");
+});
+
+test("assistant helpers: URLs, review findings, commit messages", () => {
+  assert.deepEqual(
+    extractUrls("See https://example.com/a. and (https://example.com/b) https://example.com/a"),
+    ["https://example.com/a", "https://example.com/b"],
+  );
+  const findings = parseReviewFindings(
+    'Here is the review:\n```json\n[{"line": 4, "severity": "high", "message": "Null deref", "fix": "guard it"}, {"line": "x", "message": "bad"}]\n```',
+  );
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].line, 4);
+  assert.equal(findings[0].severity, "error");
+  assert.equal(findings[0].suggestion, "guard it");
+  assert.equal(parseReviewFindings('{"findings":[{"startLine":7,"level":"warn","message":"unused"}]}')[0].line, 7);
+  assert.equal(isConventionalCommit("feat(ui): add review comments"), true);
+  assert.equal(isConventionalCommit("fix: typo"), true);
+  assert.equal(isConventionalCommit("updated code"), false);
+  assert.equal(
+    cleanCommitMessage("```\nfeat(api): add endpoint\n\nBody line\n```"),
+    "feat(api): add endpoint\n\nBody line",
+  );
+  assert.equal(cleanCommitMessage("Commit message: fix: one bug\n---\nextra"), "fix: one bug");
+});
+
+test("project index extracts symbols, imports, terms and searches with BM25", () => {
+  assert.equal(languageForPath("src/a.ts"), "typescript");
+  const terms = splitIdentifierTerms("getUserToken get_user_token");
+  assert.ok(terms.includes("user") && terms.includes("token"));
+  const symbols = extractSymbols(
+    "export async function loadThings() {}\nexport class Store {}\nconst helper = (x) => x;\n",
+    "typescript",
+  );
+  assert.ok(symbols.includes("loadThings"));
+  assert.ok(symbols.includes("Store"));
+  assert.ok(symbols.includes("helper"));
+  const imports = extractImports('import { a } from "./util.js";\nconst b = require("./db");', "typescript");
+  assert.deepEqual(imports, ["./util.js", "./db"]);
+  assert.equal(
+    resolveImportPath("src/main.ts", "./util.js", new Set(["src/util.ts"])),
+    "src/util.ts",
+  );
+  const files = [
+    {
+      path: "src/store.ts",
+      text: "export function saveSession(token: string) { return token; }\nimport { Db } from './db';\n",
+    },
+    {
+      path: "src/db.ts",
+      text: "export class Db { write(value: string) { return value; } }\n",
+    },
+    {
+      path: "src/main.ts",
+      text: "import { saveSession } from './store';\nexport function main() { return saveSession('x'); }\n",
+    },
+    {
+      path: "README.md",
+      text: "# My App\nHow to store a session token safely.\n",
+    },
+  ];
+  const index = buildProjectIndex(files);
+  assert.equal(index.files.size, 4);
+  assert.ok(index.files.get("src/store.ts").importers.includes("src/main.ts"));
+  assert.ok(index.files.get("src/db.ts").importers.includes("src/store.ts"));
+  const hits = searchProjectIndex(index, "where is the session token saved", { limit: 3 });
+  assert.equal(hits[0].path, "src/store.ts");
+  assert.ok(hits[0].snippet.toLowerCase().includes("session") || hits[0].snippet.includes("saveSession"));
+  const map = projectMap(index, { maxChars: 4000 });
+  assert.ok(map.includes("4 indexed file"));
+  assert.ok(map.includes("src/store.ts"));
+  assert.ok(map.includes("Most imported modules"));
+  assert.ok(fileOutline(index, "src/db.ts").includes("Importers: src/store.ts"));
+  assert.equal(fileOutline(index, "missing.ts"), undefined);
+  const context = retrieveProjectContext(index, "saveSession token", 3000);
+  assert.ok(context.includes("Project map"));
+  assert.ok(context.includes("src/store.ts"));
+  assert.ok(context.length <= 3000);
 });

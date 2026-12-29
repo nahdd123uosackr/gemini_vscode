@@ -78,6 +78,61 @@ Copilot Chat **Agent 모드에서는 도구 호출(tool use)도 동작합니다.
 나타나지 않고 일반 모델 피커만 동작합니다. v1은 텍스트 전용이라 세션 안에서는
 도구 호출을 하지 않습니다.
 
+## v0.10 추가 기능
+
+모두 이 저장소의 독자 구현이며, M365CopilotVSCode 코드를 복사하지 않았습니다.
+
+### 에디터·리뷰
+- **에디터 동작**: 우클릭 → **Gemini Web** 메뉴 또는 명령 팔레트에서 Edit Code… (`Ctrl+Shift+Alt+I`),
+  Explain Code, Ask About This Code…, Fix Code, Document Code, Generate Tests, Fix All Problems,
+  Review Code. 결과 편집은 바로 디스크에 쓰지 않고 **Pending Changes** 버퍼에 올라갑니다.
+- **Keep / Undo 리뷰**: 편집 후 상태바의 `$(diff) N pending` 또는 에디터 제목의 이전/다음 버튼으로
+  파일별 diff를 넘기며 **Keep / Undo**. **Undo Last Kept Agent Batch**로 마지막으로 유지한 묶음도 되돌릴 수
+  있습니다. `.env`·키 파일 등 민감 파일은 별도 확인을 거칩니다.
+- **라인 리뷰 코멘트**: Review Code / Review Changes With Gemini Web이 파일별 JSON 발견 사항을 받아
+  VS Code Comments API 코멘트로 달고, **Apply Fix**로 수정안을 Pending Changes에 올립니다.
+- **코드 액션**: Problems의 Quick Fix(Fix This Problem)와 선택 영역 Refactor/Rewrite 액션을 제공합니다.
+- **인라인 완성(고스트 텍스트)**: 기본 **꺼짐**(웹 쿼터 보호). 상태바 메뉴 또는 명령으로 켜고,
+  `Alt+\`로 수동 요청할 수 있습니다. 언어별 비활성화·디바운스·최대 줄 수·타임아웃 설정이 있습니다.
+
+### Git
+- **커밋 메시지 자동 작성**: 소스 제어 제목줄의 ✨ 버튼 또는 **Generate Commit Message**.
+  staged/working diff와 최근 커밋 스타일을 읽어 Conventional Commits 형식으로 작성하고 SCM 입력창에 넣습니다.
+- **자동 커밋**: 기본 꺼짐. 상태바 메뉴에서 켜면 유휴 시간(idleSeconds)과 최소 간격을 지켜 변경을 감지하고,
+  Gemini가 `{commit, message}`를 판단해 커밋합니다. merge/rebase/detached, 미저장 문서, Pending Changes,
+  Problems 오류가 있으면 건너뜁니다. `confirm` 모드는 항상 확인창을 띄우며, **Undo Last Auto-commit**
+  (`git reset --mixed HEAD~1`)로 방금 커밋을 되돌릴 수 있습니다. **push는 절대 하지 않습니다.**
+
+### 프로젝트 이해·도구
+- **로컬 프로젝트 인덱스**: 외부 서비스 없이 워크스페이스를 스캔해 파일·심볼·import 그래프를 만들고
+  식별자 분리 + BM25 + 경로/심볼/현재 디렉터리 부스트로 검색합니다. `geminiWeb.index.*`로 제외·크기 제한.
+- **자동 컨텍스트**: 채팅 요청마다 프로젝트 맵과 검색된 관련 스니펫을 짧게 덧붙입니다(`context.*`).
+- **자체 도구 14종** (`gemini_*`, `languageModelTools`로 Copilot Chat Agent 모드에 제공):
+  `list_files`, `search_text`, `read_file`, `apply_edits`(Pending Changes에 스테이징), `get_diagnostics`,
+  `git_info`, `generate_commit_message`, `git_commit`(확인 후 Conventional Commits 검사), `run_command`(확인 후
+  실제 VS Code 터미널/프로세스 실행·출력 캡처), `last_terminal_command`, `search_project`, `project_map`,
+  `web_search`(출처 URL 포함), `spawn_agents`(병렬 서브에이전트).
+- **터미널 기록**: 셸 통합이 있는 VS Code 터미널 실행을 캡처해 마지막 명령·종료 코드·출력을 보관합니다.
+- **환경·언어·스킬 프롬프트**: OS/셸/워크스페이스 정보, 응답 언어(`geminiWeb.language`: auto/en/ko/es),
+  최소 변경 스킬, 저장소 지침 파일(`AGENTS.md`, `SKILL.md`, `.github/copilot-instructions.md`),
+  `graphify-out/graph.json`이 있으면 graphify 맵을 프롬프트에 주입합니다.
+- **커스텀 모델**: `geminiWeb.models.custom` 배열로 웹 모델 정의를 추가할 수 있고, 모델별 일시적 오류
+  (한도/미지원)를 12시간/2시간 동안 표시하고 **Update Models**로 초기화합니다.
+- **Copilot Chat 참여자**: Chat에서 `@gemini` 선택 후 `/explain`, `/fix`, `/doc`, `/tests`, `/terminal`
+  스킬을 사용할 수 있습니다.
+
+### 계정·진단
+- **쿠키 만료**: Chrome 확장이 세션 쿠키의 가장 이른 만료 시각을 VS Code로 보내고, 만료 24시간 전부터
+  시간당 한 번 숨김 탭으로 `gemini.google.com`을 열어 쿠키 갱신을 시도합니다(사용자 탭은 건드리지 않음).
+  만료 5분 전과 만료 시 VS Code 알림, 미로그인/만료 시 확장 아이콘에 빨간 `!` 배지, 팝업에 만료 시각 표시.
+- **깊은 로그아웃**: Chrome 팝업의 **Sign out of Google**(두 번 클릭 확인)이 google.com 쿠키·로컬 토큰을
+  지우고 VS Code의 웹 세션(쿠키/토큰/만료)도 `/signout`으로 지웁니다. API 키는 유지됩니다.
+- **빠른 메뉴**: 상태바의 `$(sparkle) Gemini Web` 클릭 → 계정·세션·만료·Pending·인덱스·자동커밋·딥디버그
+  상태와 모든 명령을 한 QuickPick에서 실행.
+- **딥 디버그/로그**: `geminiWeb.debug.deep` 토글 시 상세 추적을 메모리 로그에 기록(비밀값 마스킹),
+  **Export Log**로 `.txt` 저장, **Clear Log**로 비우기. 상태바에 `$(bug)` 표시.
+- **토큰 상태**: **Token Status** 문서에서 relay/세션/만료/토큰 캡처 시각/API 키/인덱스/모델 상태 확인.
+
 ## 모델
 
 | 모델 | 티어 | 비고 |
@@ -97,6 +152,17 @@ Copilot Chat **Agent 모드에서는 도구 호출(tool use)도 동작합니다.
 | `geminiWeb.hl` | `""` | Gemini 언어 (`""`면 계정 언어) |
 | `geminiWeb.maxTranscriptChars` | `120000` | 1회 요청에 보내는 대화 기록 최대 문자 |
 
+그 밖의 v0.10 설정(모두 `geminiWeb.` 접두사):
+`language`, `editor.model`, `editor.codeActions`, `git.model`, `web.enabled`, `web.model`,
+`skills.ponytail`, `skills.agentSkills`, `skills.graphify`, `index.enabled`, `index.maxFiles`,
+`index.maxFileKB`, `index.exclude`, `context.autoRetrieve`, `context.maxChars`, `models.custom`,
+`chat.maxDurationMinutes`, `subagents.enabled`, `subagents.maxConcurrent`, `subagents.maxSteps`,
+`subagents.model`, `autoCommit.enabled`, `autoCommit.mode`, `autoCommit.idleSeconds`,
+`autoCommit.minIntervalMinutes`, `autoCommit.waitForErrors`, `autoCommit.model`,
+`inlineCompletions.enabled`, `inlineCompletions.triggerMode`, `inlineCompletions.debounceMs`,
+`inlineCompletions.maxLines`, `inlineCompletions.timeoutMs`, `inlineCompletions.model`,
+`inlineCompletions.disabledLanguages`, `debug.deep`, `notifications.tokenExpiry`.
+
 ## 보안 메모
 
 - 서버는 `127.0.0.1`에만 바인딩됩니다. 공유 비밀값 대신, 확장은 `/health`의
@@ -104,13 +170,23 @@ Copilot Chat **Agent 모드에서는 도구 호출(tool use)도 동작합니다.
   허용합니다. 웹 페이지가 브라우저를 거쳐 세션을 덮어쓸 수는 없지만, Origin 없는
   로컬 프로세스 호출은 신뢰 전제이므로 공용 머신에서는 주의하세요.
 - 쿠키·API 키는 VS Code SecretStorage에만 저장됩니다. 설정 파일이나 로그에 쓰지 않습니다.
-- **Gemini Web: Sign Out**을 실행하면 저장된 세션 정보가 모두 삭제됩니다.
+- **Gemini Web: Sign Out**을 실행하면 저장된 세션 정보(웹 쿠키·토큰·API 키)가 모두 삭제됩니다.
+- Chrome 팝업의 **Sign out of Google**은 브라우저의 google.com 쿠키까지 삭제하며, VS Code의 웹 세션만
+  추가로 지우고 API 키는 유지합니다.
+- 프로젝트 인덱스·로그·터미널 기록은 로컬 메모리에만 존재하고 외부로 전송되지 않습니다. 로그에는
+  쿠키/토큰/API 키가 기록되지 않으며 내보내기 전에 한 번 더 마스킹합니다.
 
-## 한계 (v0.9)
+## 한계 (v0.10)
 
 - 이미지 입력은 아직 미지원입니다 (웹 업로드 프로토콜이 별도라 첨부는 플레이스홀더로 표시).
 - 태스크 세션은 텍스트 전용입니다 (세션 내 도구 호출·첨부·모델 교체는 후속 과제).
 - Gemini 웹 사용 한도는 웹 계정의 한도를 그대로 따릅니다 (1037 에러 = 한도 초과).
+- 인라인 완성은 기본 비활성화이며, 켜면 제안마다 웹 요청을 사용합니다.
+- 자동 커밋은 커밋만 하며 push/pull은 하지 않습니다. `undoAutoCommit`은 마지막 커밋 하나만 되돌립니다.
+- 서브에이전트/채팅 참여자 도구 루프는 VS Code가 제공하는 모델/툴 API에 의존하므로 구버전 VS Code에서는
+  일부 기능이 제한될 수 있습니다.
+- 프로젝트 인덱스는 첫 워크스페이스 폴더 기준이며, 멀티루트는 폴더별 도구 경로 인자를 아직 완전히 지원하지 않습니다.
+- 멀티루트·Firefox 확장·TUI는 이번 범위에 포함되지 않았습니다.
 
 ## 개발
 
@@ -123,7 +199,7 @@ bash scripts/package.sh
 
 `vX.Y.Z` 태그를 푸시하면 GitHub Actions가 `.vsix`와 Chrome zip을 릴리스에 첨부합니다.
 
-## English summary
+## English summary (v0.10)
 
 Unofficial VS Code extension that brings your gemini.google.com session (Free / AI Pro /
 Ultra) into Copilot Chat as language models, plus a Chrome MV3 companion that syncs the
@@ -133,3 +209,12 @@ Chrome. The browser extension popup can list and switch between multiple signed-
 accounts (tokens are re-fetched for the selected account's `/u/<index>/` session and synced to
 VS Code). An optional AI Studio API-key mode uses the official Gemini API. Not affiliated with
 Google; use at your own risk and responsibility under Google's terms.
+
+v0.10 adds independent implementations of editor actions (inline edit, explain, fix, document,
+tests), Keep/Undo pending-edit review with live diffs, review comments, code actions, inline
+completions (off by default), commit-message generation, safe idle auto-commit with undo,
+a local BM25/symbol project index with automatic context retrieval, 14 workspace tools
+(with confirmed terminal execution and parallel sub-agents), environment/language/skill prompts,
+custom models with temporary issue tracking, a `@gemini` chat participant, quick status menu,
+deep debug/export/redacted log, cookie-expiry monitoring with proactive browser refresh,
+and a deep Google sign-out in the Chrome popup. All are original clean-room code.

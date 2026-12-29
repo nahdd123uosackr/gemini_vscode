@@ -90,5 +90,26 @@
   "statusAccount": {
     "message": "Account:",
     "description": "Active account status prefix"
+  },
+  "statusExpiry": {
+    "message": "Cookie expires:"
+  },
+  "statusExpired": {
+    "message": "Session cookie expired:"
+  },
+  "popupSignOutGoogle": {
+    "message": "Sign out of Google"
+  },
+  "popupSignOutConfirm": {
+    "message": "Click again to sign out of Google"
+  },
+  "popupSigningOut": {
+    "message": "Signing out…"
+  },
+  "popupSignedOut": {
+    "message": "Signed out"
+  },
+  "popupSignOutFailed": {
+    "message": "Sign-out failed:"
   }
 }
