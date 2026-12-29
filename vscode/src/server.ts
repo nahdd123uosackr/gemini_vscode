@@ -49,7 +49,7 @@ interface RelayJob {
 }
 
 const MAX_BODY_BYTES = 256 * 1024;
-const SERVER_VERSION = "0.9.9";
+const SERVER_VERSION = "0.9.10";
 /** A browser that polls at least this often counts as connected. */
 const RELAY_FRESH_MS = 45_000;
 const PICKUP_TIMEOUT_MS = 45_000;
@@ -690,7 +690,9 @@ export class LocalServer {
         if (size > MAX_BODY_BYTES) {
           failed = true;
           reject(new PayloadTooLargeError());
-          req.destroy();
+          // Drain the rest instead of destroying the socket, so the handler
+          // can still deliver a proper 413 response to the browser.
+          req.resume();
           return;
         }
         chunks.push(chunk);

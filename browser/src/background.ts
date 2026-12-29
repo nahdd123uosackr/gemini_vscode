@@ -393,6 +393,7 @@ async function postRelay(
 ): Promise<void> {
   let lastError: Error | undefined;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
+    let relocate = false;
     try {
       const response = await fetch(`http://127.0.0.1:${portRef.port}${path}`, {
         method: "POST",
@@ -404,16 +405,21 @@ async function postRelay(
       if (response.status === 404) {
         throw new Error(`Relay server rejected ${path}: job expired (HTTP 404).`);
       }
+      // The server answered: retry the same port on transient HTTP errors.
       lastError = new Error(`relay post ${path} failed (HTTP ${response.status})`);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (message.includes("job expired")) throw error instanceof Error ? error : new Error(message);
       lastError = error instanceof Error ? error : new Error(message);
+      // Network/timeout failure: VS Code may have restarted on another port.
+      relocate = true;
     }
     if (attempt < attempts - 1) {
       await sleep(200 * 2 ** attempt);
-      const located = await locateServerPort(true).catch(() => null);
-      if (located) portRef.port = located;
+      if (relocate) {
+        const located = await locateServerPort(true).catch(() => null);
+        if (located) portRef.port = located;
+      }
     }
   }
   throw lastError ?? new Error(`relay post ${path} failed`);
