@@ -246,12 +246,25 @@ export class GeminiChatProvider
       thinkingOpen = false;
       progress.report(new ThinkingPart("", "", { vscode_reasoning_done: true }));
     };
+    // Gemini Web streams many small snapshot deltas. Forwarding each one as a
+    // separate LanguageModelTextPart makes the agent host render each part as
+    // its own assistant message/bubble, splitting one sentence into pieces.
+    // Buffer prose and flush it once per turn (or right before a tool call) so
+    // one response becomes one coherent text part.
+    let pendingText = "";
+    const flushText = (): void => {
+      if (!pendingText) return;
+      const text = pendingText;
+      pendingText = "";
+      chunkCount += 1;
+      progress.report(new vscode.LanguageModelTextPart(text));
+    };
     const emitText = (delta: string): void => {
+      if (!delta) return;
       textChars += delta.length;
       responseText += delta;
-      chunkCount += 1;
       closeThinking();
-      progress.report(new vscode.LanguageModelTextPart(delta));
+      pendingText += delta;
     };
     const toolDecoder = new ToolCallDecoder(
       catalog.callable,
@@ -268,6 +281,7 @@ export class GeminiChatProvider
         }
         debugLog(`tool call: ${call.name} ${JSON.stringify(call.input).slice(0, 200)}`);
         this.log(`Tool call requested: ${call.name}`);
+        flushText();
         progress.report(
           new vscode.LanguageModelToolCallPart(randomUUID(), call.name, call.input),
         );
@@ -298,6 +312,7 @@ export class GeminiChatProvider
       );
       toolDecoder.finish();
       closeThinking();
+      flushText();
       // Autopilot mode expects an explicit task_complete call; if the model
       // answered in plain text instead, emit it in the same round so VS Code
       // does not nudge into a new round and hide the final answer as an
@@ -331,6 +346,7 @@ export class GeminiChatProvider
         );
       }
     } catch (error) {
+      flushText();
       if (abort.signal.aborted || toolCallEmitted) return;
       const message = error instanceof Error ? error.message : String(error);
       this.log(`Chat request failed (model=${model.id}): ${message}`);

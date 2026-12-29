@@ -38,7 +38,7 @@ interface RelayJob {
 
 const JOB_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_BODY_BYTES = 64 * 1024;
-const SERVER_VERSION = "0.9.7";
+const SERVER_VERSION = "0.9.8";
 /** A browser that polls at least this often counts as connected. */
 const RELAY_FRESH_MS = 45_000;
 const PICKUP_TIMEOUT_MS = 45_000;
