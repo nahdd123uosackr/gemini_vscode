@@ -21,6 +21,8 @@ export interface WebModelDef {
   modelNumber: number;
   /** Extended-thinking variant of the same underlying model. */
   extendedThinking?: boolean;
+  /** Thinking depth sent in inner[17]; defaults to 4 (or 0 when extendedThinking). */
+  thinkMode?: number;
   premium?: boolean;
   maxInputTokens: number;
 }
@@ -38,6 +40,47 @@ export interface ApiModelDef {
 export const MODEL_HEADER_KEY = "x-goog-ext-525001261-jspb";
 
 export const WEB_MODELS: WebModelDef[] = [
+  {
+    id: "gemini-helium",
+    name: "Gemini Helium",
+    detail: "Gemini Helium via gemini.google.com. Everyday tasks, fast and capable.",
+    family: "gemini-helium",
+    headerId: "56fdd199312815e2",
+    capacityTail: 1,
+    modelNumber: 1,
+    maxInputTokens: 1_000_000,
+  },
+  {
+    id: "gemini-4-neon",
+    name: "Gemini Neon",
+    detail: "Gemini Neon (4) via gemini.google.com. Deep analysis and reasoning.",
+    family: "gemini-4-neon",
+    headerId: "e6fa609c3fa255c0",
+    capacityTail: 1,
+    modelNumber: 3,
+    maxInputTokens: 1_000_000,
+  },
+  {
+    id: "gemini-4-carbon",
+    name: "Gemini Carbon",
+    detail: "Gemini Carbon (4) via gemini.google.com. Code and complex work.",
+    family: "gemini-4-carbon",
+    headerId: "f44d2958d1f0189a",
+    capacityTail: 1,
+    modelNumber: 8,
+    maxInputTokens: 1_000_000,
+  },
+  {
+    id: "gemini-4-argon",
+    name: "Gemini Argon",
+    detail: "Gemini Argon (4) via gemini.google.com. Deepest reasoning tier (paid routing limits apply).",
+    family: "gemini-4-argon",
+    headerId: "95a4c0abcba24364",
+    capacityTail: 1,
+    modelNumber: 8,
+    premium: true,
+    maxInputTokens: 1_000_000,
+  },
   {
     id: "gemini-3-flash",
     name: "Gemini 3 Flash",
@@ -57,6 +100,7 @@ export const WEB_MODELS: WebModelDef[] = [
     capacityTail: 1,
     modelNumber: 1,
     extendedThinking: true,
+    thinkMode: 0,
     maxInputTokens: 1_000_000,
   },
   {
@@ -70,10 +114,10 @@ export const WEB_MODELS: WebModelDef[] = [
     maxInputTokens: 1_000_000,
   },
   {
-    id: "gemini-flash-lite",
-    name: "Gemini Flash Lite",
-    detail: "Gemini Flash Lite via gemini.google.com. Lightest and fastest.",
-    family: "gemini-flash-lite",
+    id: "gemini-auto",
+    name: "Gemini Auto",
+    detail: "Gemini Auto mode via gemini.google.com. Adapts to your needs (Flash-Lite class).",
+    family: "gemini-auto",
     headerId: "cf41b0e0dd7d53e5",
     capacityTail: 1,
     modelNumber: 6,
@@ -138,6 +182,46 @@ export const WEB_MODELS: WebModelDef[] = [
 
 /** Official Gemini API models, used when the user stores an AI Studio API key. */
 export const API_MODELS: ApiModelDef[] = [
+  {
+    id: "api-gemini-helium",
+    name: "Gemini Helium (API key)",
+    detail: "Official Gemini API (AI Studio key). Fast, 1M context. Not the web app.",
+    family: "gemini-helium",
+    apiModel: "gemini-helium",
+    maxInputTokens: 1_000_000,
+  },
+  {
+    id: "api-gemini-4-neon",
+    name: "Gemini Neon (API key)",
+    detail: "Official Gemini API (AI Studio key). Deep reasoning. Not the web app.",
+    family: "gemini-4-neon",
+    apiModel: "gemini-4-neon",
+    maxInputTokens: 1_000_000,
+  },
+  {
+    id: "api-gemini-4-carbon",
+    name: "Gemini Carbon (API key)",
+    detail: "Official Gemini API (AI Studio key). Deliberate frontier reasoning. Not the web app.",
+    family: "gemini-4-carbon",
+    apiModel: "gemini-4-carbon",
+    maxInputTokens: 1_000_000,
+  },
+  {
+    id: "api-gemini-4-hydrogen",
+    name: "Gemini Hydrogen (API key)",
+    detail: "Official Gemini API (AI Studio key). Top intelligence tier. Not the web app.",
+    family: "gemini-4-hydrogen",
+    apiModel: "gemini-4-hydrogen",
+    maxInputTokens: 1_000_000,
+  },
+  {
+    id: "api-gemini-3.5-flash-lite",
+    name: "Gemini 3.5 Flash Lite (API key)",
+    detail: "Official Gemini API (AI Studio key). Fastest, cheapest. Not the web app.",
+    family: "gemini-3.5-flash-lite",
+    apiModel: "gemini-3.5-flash-lite",
+    maxInputTokens: 1_000_000,
+  },
   {
     id: "api-gemini-2.5-flash",
     name: "Gemini 2.5 Flash (API key)",
@@ -208,13 +292,23 @@ export function findApiModel(id: string): ApiModelDef | undefined {
 
 /**
  * Build the `x-goog-ext-525001261-jspb` header value for `model`.
- * The trailing pair (extended-thinking flag, session uuid) is appended by the
- * web app for every request; `sessionId` is left out when unknown.
+ * The trailing pair (thinking level, request uuid) is appended by the
+ * web app for every request; `uuid` is left out when unknown.
  */
-export function buildModelHeader(
-  model: WebModelDef,
-  sessionId?: string,
-): string {
+/** Effective thinking depth for a model (inner[17] value). */
+export function thinkModeOf(model: WebModelDef): number {
+  return model.thinkMode ?? (model.extendedThinking ? 0 : 4);
+}
+
+/** Thinking level sent in the model header and repeated in inner[80]. */
+export function thinkingLevel(model: WebModelDef): number {
+  const think = thinkModeOf(model);
+  if (think <= 1) return 2;
+  if (think <= 3) return 4;
+  return 1;
+}
+
+export function buildModelHeader(model: WebModelDef, uuid?: string): string {
   const header: unknown[] = [
     1,
     null,
@@ -232,8 +326,8 @@ export function buildModelHeader(
     null,
     model.modelNumber,
   ];
-  if (sessionId) {
-    header.push(model.extendedThinking ? 2 : 1, sessionId);
+  if (uuid) {
+    header.push(thinkingLevel(model), uuid);
   }
   return JSON.stringify(header);
 }

@@ -9,6 +9,7 @@ import {
   describeWebModel,
   extractEvents,
   extractInitTokens,
+  findApiModel,
   findWebModel,
   flattenTranscript,
   FrameParser,
@@ -107,7 +108,7 @@ test("buildGenerateRequest shapes f.req like the web app", () => {
     reqId: 42,
   });
   assert.match(req.url, /bl=BL/);
-  assert.match(req.url, /f\.sid=FS/);
+  assert.doesNotMatch(req.url, /f\.sid=/);
   const body = new URLSearchParams(req.body);
   assert.equal(body.get("at"), "AT");
   const outer = JSON.parse(body.get("f.req"));
@@ -115,12 +116,39 @@ test("buildGenerateRequest shapes f.req like the web app", () => {
   assert.deepEqual(inner[0], ["hello", 0, null, null, null, null, 0]);
   assert.deepEqual(inner[1], ["en"]);
   assert.equal(inner[7], 1);
+  assert.deepEqual(inner[6], [0]);
+  assert.deepEqual(inner[17], [[4]]);
+  // Pro (mode 3) needs the anti-hang slot on a temporary-chat request.
+  assert.deepEqual(inner[41], [1]);
+  assert.equal(inner[45], 1);
+  assert.equal(inner[49], 40);
   assert.equal(inner[79], 3);
   assert.equal(inner[80], 1);
   assert.equal(inner[59], "11111111-2222-3333-4444-555555555555");
   const modelHeader = JSON.parse(req.headers["x-goog-ext-525001261-jspb"]);
   assert.equal(modelHeader[4], "9d8ca3786ebdfbea");
-  assert.equal(modelHeader[16], "sess");
+  assert.equal(modelHeader[15], 1);
+  assert.equal(modelHeader[16], "11111111-2222-3333-4444-555555555555");
+});
+
+test("Gemini 4 web and API models are registered", () => {
+  const helium = findWebModel("gemini-helium");
+  assert.equal(helium.headerId, "56fdd199312815e2");
+  assert.equal(helium.modelNumber, 1);
+  const neon = findWebModel("gemini-4-neon");
+  assert.equal(neon.headerId, "e6fa609c3fa255c0");
+  assert.equal(neon.modelNumber, 3);
+  const carbon = findWebModel("gemini-4-carbon");
+  assert.equal(carbon.headerId, "f44d2958d1f0189a");
+  assert.equal(carbon.modelNumber, 8);
+  assert.equal(findWebModel("gemini-4-argon").headerId, "95a4c0abcba24364");
+  assert.equal(findWebModel("gemini-auto").headerId, "cf41b0e0dd7d53e5");
+  assert.equal(findWebModel("gemini-flash-lite"), undefined);
+  assert.equal(findApiModel("api-gemini-helium").apiModel, "gemini-helium");
+  assert.equal(findApiModel("api-gemini-4-neon").apiModel, "gemini-4-neon");
+  assert.equal(findApiModel("api-gemini-4-carbon").apiModel, "gemini-4-carbon");
+  assert.equal(findApiModel("api-gemini-4-hydrogen").apiModel, "gemini-4-hydrogen");
+  assert.equal(findApiModel("api-gemini-3.5-flash-lite").apiModel, "gemini-3.5-flash-lite");
 });
 
 test("FrameParser handles split chunks and the anti-XSSI prefix", () => {

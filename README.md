@@ -65,10 +65,11 @@ AI Studio API 키(`Gemini Web: Set Gemini API Key`)를 넣으면 공식 API 모�
 
 | 모델 | 티어 | 비고 |
 | --- | --- | --- |
-| Gemini 3 Flash / Flash Thinking / Pro / Flash Lite | 무료 웹 | gemini.google.com 계정 한도 적용 |
+| Gemini Helium / Neon / Carbon / Argon | 무료 웹 | gemini.google.com 웹 피커의 Gemini 4 계열 (무료 계정은 Helium으로 응답할 수 있음) |
+| Gemini Auto / 3 Flash / Flash Thinking / Pro | 무료 웹 | gemini.google.com 계정 한도 적용 |
 | Gemini 3 Flash·Pro·Flash Lite (AI Pro) | Google AI Pro | 프리미엄 헤더 |
 | Gemini 3 Flash·Pro (AI Ultra) | Google AI Ultra | 프리미엄 헤더 |
-| Gemini 2.5 Flash / Pro / 2.0 Flash (API key) | 공식 API | AI Studio 키 필요 |
+| Gemini Helium / 4 Neon / 4 Carbon / 4 Hydrogen / 3.5 Flash Lite / 2.5 Flash·Pro / 2.0 Flash (API key) | 공식 API | AI Studio 키 필요 |
 
 ## 설정
 
@@ -88,7 +89,7 @@ AI Studio API 키(`Gemini Web: Set Gemini API Key`)를 넣으면 공식 API 모�
 - 쿠키·API 키는 VS Code SecretStorage에만 저장됩니다. 설정 파일이나 로그에 쓰지 않습니다.
 - **Gemini Web: Sign Out**을 실행하면 저장된 세션 정보가 모두 삭제됩니다.
 
-## 한계 (v0.4)
+## 한계 (v0.5)
 
 - 이미지 입력은 아직 미지원입니다 (웹 업로드 프로토콜이 별도라 첨부는 플레이스홀더로 표시).
 - 웹 모델은 텍스트 전용이라 에이전트 도구 호출(`toolCalling`)을 선언하지 않습니다.

@@ -1,4 +1,10 @@
-import { buildModelHeader, MODEL_HEADER_KEY, type WebModelDef } from "./models.js";
+import {
+  buildModelHeader,
+  MODEL_HEADER_KEY,
+  thinkModeOf,
+  thinkingLevel,
+  type WebModelDef,
+} from "./models.js";
 import type { InitTokens } from "./token.js";
 
 export const GENERATE_URL =
@@ -51,34 +57,50 @@ export function randomUuid(): string {
  * [null, json(inner)] where inner is a sparse 81-slot array; only the slots
  * below carry values for a plain text turn.
  */
+/**
+ * Modes 1/3/8 (Helium/Flash, Neon/Pro, Carbon/Argon) stall or silently
+ * downgrade on signed-in sessions unless inner[49] carries the anti-hang
+ * slot and the request is marked temporary (inner[41]=[1], inner[45]=1).
+ */
+function isNoHangModel(model: WebModelDef): boolean {
+  return model.modelNumber === 1 || model.modelNumber === 3 || model.modelNumber === 8;
+}
+
 export function buildGenerateRequest(input: GenerateRequestInput): GenerateRequest {
   const { prompt, model, tokens } = input;
-  const hl = input.hl ?? tokens.hl ?? "en";
+  const hl = "en";
   const uuid = input.uuid.toUpperCase();
+  const level = thinkingLevel(model);
 
-  const inner: unknown[] = new Array(81).fill(null);
+  const inner: unknown[] = new Array(102).fill(null);
   inner[0] = [prompt, 0, null, null, null, null, 0];
   inner[1] = [hl];
   inner[2] = input.metadata ?? DEFAULT_METADATA;
-  inner[6] = [1];
+  inner[6] = [0];
   inner[7] = 1; // streaming flag
   inner[10] = 1;
   inner[11] = 0;
-  inner[17] = [[0]];
+  inner[17] = [[thinkModeOf(model)]];
   inner[18] = 0;
   inner[27] = 1;
   inner[30] = [4];
-  inner[41] = [1];
+  if (isNoHangModel(model)) {
+    inner[41] = [1];
+    inner[45] = 1;
+    inner[49] = 40;
+  } else {
+    inner[41] = [2];
+  }
   inner[53] = 0;
   inner[59] = uuid;
   inner[61] = [];
   inner[68] = 1;
   inner[79] = model.modelNumber;
-  inner[80] = model.extendedThinking ? 2 : 1;
+  inner[80] = level;
+  if (level !== 1) inner[96] = 1;
 
   const params = new URLSearchParams({ hl, _reqid: String(input.reqId), rt: "c" });
   if (tokens.bl) params.set("bl", tokens.bl);
-  if (tokens.fsid) params.set("f.sid", tokens.fsid);
 
   const body = new URLSearchParams({
     at: tokens.at ?? "",
@@ -90,9 +112,9 @@ export function buildGenerateRequest(input: GenerateRequestInput): GenerateReque
     headers: {
       "Content-Type": "application/x-www-form-urlencoded;charset=utf-8",
       Origin: "https://gemini.google.com",
-      Referer: "https://gemini.google.com/",
+      Referer: "https://gemini.google.com/app",
       "X-Same-Domain": "1",
-      [MODEL_HEADER_KEY]: buildModelHeader(model, input.sessionId),
+      [MODEL_HEADER_KEY]: buildModelHeader(model, uuid),
       "x-goog-ext-73010989-jspb": "[0]",
       "x-goog-ext-73010990-jspb": "[0,0,0]",
       "x-goog-ext-525005358-jspb": `["${uuid}",1]`,
