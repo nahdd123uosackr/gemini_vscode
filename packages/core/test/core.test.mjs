@@ -51,6 +51,7 @@ import {
   streamGeminiWeb,
   buildEnvironmentBlock,
   buildLanguageInstruction,
+  buildConcisenessInstruction,
   renderSkillsPrompt,
   stripMarkdownFence,
   cleanCompletionText,
@@ -573,7 +574,8 @@ test("buildToolCatalog dedupes and instructions describe the fenced protocol", (
   const instructions = buildToolProtocolInstructions(catalog);
   assert.ok(instructions.includes("read_file"));
   assert.ok(instructions.includes("```read_file"));
-  assert.ok(instructions.includes('"type":"object"'));
+  assert.ok(instructions.includes("read_file: Read a file"));
+  assert.ok(!instructions.includes("Input schema (JSON):"));
   assert.ok(buildToolProtocolReminder(catalog, true).includes("reply with just that"));
   assert.equal(buildToolProtocolInstructions(buildToolCatalog(undefined)), "");
 });
@@ -593,11 +595,12 @@ test("tool protocol asks autopilot to call task_complete with the final answer",
   ]);
   const instructions = buildToolProtocolInstructions(catalog);
   assert.ok(instructions.includes("SAME reply"));
-  assert.ok(instructions.includes("never finish a completed task with plain text alone"));
+  assert.ok(instructions.includes("never end a completed task with plain text alone"));
   assert.ok(instructions.includes("task_complete"));
   const reminder = buildToolProtocolReminder(catalog);
   assert.ok(reminder.includes("task_complete"));
   assert.ok(reminder.includes("same reply"));
+  assert.ok(instructions.includes("task_complete") && reminder.length < 180);
 });
 
 function collectDecoder(names) {
@@ -777,6 +780,45 @@ test("buildToolCatalog advertises at most 20 tools and 8000 chars while keeping 
   assert.ok(tinySection.length <= 2_000);
 });
 
+test("compact templates fit 20 realistic tools in 8000 chars and describe nested/empty schemas", () => {
+  const tools = [];
+  for (let index = 0; index < 20; index += 1) {
+    tools.push({
+      name: `tool_${index}`,
+      description: `Tool number ${index} ` + "D".repeat(200),
+      inputSchema: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "Workspace-relative path " + "P".repeat(60) },
+          options: {
+            type: "array",
+            items: {
+              type: "object",
+              required: ["search", "replace"],
+              properties: { search: { type: "string" }, replace: { type: "string" } },
+            },
+          },
+        },
+        required: ["path"],
+      },
+    });
+  }
+  const catalog = buildToolCatalog(tools);
+  assert.equal(catalog.entries.length, 20);
+  const instructions = buildToolProtocolInstructions(catalog);
+  const marker = "The blocks you can send:\n\n";
+  const toolSection = instructions.slice(instructions.indexOf(marker) + marker.length);
+  assert.ok(toolSection.length <= 8_000);
+  assert.ok(toolSection.includes("options: <array<{search, replace}>, optional>"));
+
+  const empty = buildToolProtocolInstructions(
+    buildToolCatalog([
+      { name: "gemini_last_terminal_command", description: "Last command", inputSchema: { type: "object", properties: {} } },
+    ]),
+  );
+  assert.ok(empty.includes("```gemini_last_terminal_command\n```"));
+});
+
 test("buildToolCatalog de-duplicates by capability policy and keeps omitted tools fenced", () => {
   const tools = [
     {
@@ -840,15 +882,40 @@ test("tool schemas are compacted to bounded params, descriptions and enums", () 
     },
   ]);
   const instructions = buildToolProtocolInstructions(catalog);
-  const schemaLine = instructions.split("Input schema (JSON): ")[1].split("\n")[0];
-  const schema = JSON.parse(schemaLine);
-  assert.equal(schema.type, "object");
-  assert.ok(Object.keys(schema.properties).length <= 12);
-  for (const property of Object.values(schema.properties)) {
-    if (property.description !== undefined) assert.ok(property.description.length <= 90);
-    if (property.enum !== undefined) assert.ok(property.enum.length <= 8);
-  }
-  assert.deepEqual(schema.required, ["param_0"]);
+  const toolSection = instructions.slice(instructions.indexOf("verbose_tool: "));
+  assert.ok(toolSection.startsWith("verbose_tool: "));
+  const template = toolSection.split("```verbose_tool\n")[1].split("\n```")[0];
+  const headerLines = template.split("\n").filter((line) => line.includes(": "));
+  assert.ok(headerLines.length <= 12);
+  assert.ok(headerLines[0].startsWith("param_0: <string>"));
+  assert.ok(headerLines[1].includes("optional"));
+  assert.ok(template.length <= 800);
+  assert.ok(!instructions.includes("P".repeat(91)));
+
+  const enumCatalog = buildToolCatalog([
+    {
+      name: "enum_tool",
+      description: "Enums",
+      inputSchema: {
+        type: "object",
+        properties: {
+          mode: {
+            type: "string",
+            description: "D".repeat(300),
+            enum: Array.from({ length: 20 }, (_, value) => `value_${value}`),
+          },
+          note: { type: "string" },
+        },
+        required: ["mode"],
+      },
+    },
+  ]);
+  const enumText = buildToolProtocolInstructions(enumCatalog);
+  const enumLine = enumText.split("\n").find((line) => line.startsWith("mode: <"));
+  assert.ok(enumLine);
+  assert.ok(enumLine.split("|").length <= 8);
+  assert.ok(enumLine.includes("value_0"));
+  assert.ok(!enumText.includes("D".repeat(91)));
 });
 
 test("transcriptLimitsFor scales from the 48k baseline and caps at 750k", () => {
@@ -1075,10 +1142,12 @@ test("tool protocol mentions shell blocks and long writes, and caps the catalog"
   const instructions = buildToolProtocolInstructions(catalog);
   assert.ok(instructions.includes("```bash"));
   assert.ok(instructions.includes("write it in parts"));
-  assert.ok(instructions.includes("not for reading, searching or editing workspace files"));
-  assert.ok(instructions.includes("Prefer dedicated read/search/edit tools"));
+  assert.ok(instructions.includes("Use the dedicated read/search/edit tools"));
+  assert.ok(instructions.includes("not cat/grep/sed/redirection"));
   assert.ok(instructions.includes("call the edit tool directly"));
   assert.ok(instructions.includes("request matching lines with surrounding context"));
+  assert.ok(!instructions.includes("Prefer dedicated read/search/edit tools"));
+  assert.ok(!instructions.includes("For real shell commands only"));
 });
 
 test("flattenTranscript pins the current request and condenses old/duplicate tool results", () => {
@@ -1208,6 +1277,9 @@ test("assistant helpers: environment, language, skills, fences, completions", ()
   assert.ok(buildLanguageInstruction("ko", "en-US").includes("Korean"));
   assert.ok(buildLanguageInstruction("auto", "es-ES").includes("Spanish"));
   assert.ok(buildLanguageInstruction("auto", "en-US").includes("same language"));
+  const concise = buildConcisenessInstruction();
+  assert.ok(concise.length >= 80 && concise.length <= 150);
+  assert.ok(concise.includes("concise"));
   const skills = renderSkillsPrompt({ ponytail: true, agentSkills: true, graphify: false });
   assert.ok(skills.includes("ponytail"));
   assert.ok(skills.includes("AGENTS.md"));

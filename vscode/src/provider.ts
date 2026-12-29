@@ -4,6 +4,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import {
   API_MODELS,
+  buildConcisenessInstruction,
   buildEnvironmentBlock,
   buildLanguageInstruction,
   buildToolCatalog,
@@ -338,7 +339,12 @@ export class GeminiChatProvider
       agentSkills: config.get<boolean>("skills.agentSkills", true),
       graphify: config.get<boolean>("skills.graphify", true) && Boolean(graphifyFile && fs.existsSync(graphifyFile)),
     });
-    const parts = [env, buildLanguageInstruction(language, vscode.env.language), skills];
+    const parts = [
+      env,
+      buildLanguageInstruction(language, vscode.env.language),
+      buildConcisenessInstruction(),
+      skills,
+    ];
     const lastUser = skipProject
       ? undefined
       : [...chatMessages]

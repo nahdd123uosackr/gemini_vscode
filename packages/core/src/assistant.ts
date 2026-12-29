@@ -54,6 +54,11 @@ export function buildLanguageInstruction(
   return "Reply in the same language the user writes in.";
 }
 
+/** Short conciseness rule; keeps replies direct without importing a full tone guide. */
+export function buildConcisenessInstruction(): string {
+  return "Be concise: answer directly, skip filler and restating the request, and keep summaries short.";
+}
+
 /** Working-style instructions chosen by the skill settings. */
 export function renderSkillsPrompt(flags: SkillFlags): string {
   const parts: string[] = [];

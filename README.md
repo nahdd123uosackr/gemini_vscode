@@ -188,6 +188,7 @@ v0.10.3은 M365 Copilot의 컨텍스트 절약 방식을 독자 구현해 적용
   재시도합니다. 성공하면 해당 세션은 계속 단문 예산을 사용합니다.
 - **파일 도구 우선(v0.10.4)**: 워크스페이스 안의 파일 읽기·검색·편집은 `cat`/`grep`/`sed` 같은 터미널 명령보다 전용 파일 도구를 먼저 쓰도록 프롬프트를 명시하고, 터미널 블록은 빌드·테스트·git 등 실제 명령에만 사용하도록 안내합니다.
 - **왕복 절약(v0.10.5)**: 경로와 바꿀 문구가 이미 명확하면 읽기/검색 없이 편집 도구를 바로 호출하고, 검색이 필요하면 파일 목록만 받는 대신 일치 줄과 주변 문맥을 한 번에 받도록 안내합니다.
+- **프롬프트 경량화(v0.10.6)**: 도구 안내문의 중복 문장(셸/파일 규칙, `task_complete` 지침)을 한 곳으로 합치고, 무거운 JSON 스키마 대신 `name: 설명` + `param: <설명>` 템플릿으로 도구 목록을 렌더링해 같은 8,000자 예산에 더 많은 도구를 담습니다. 또한 짧은 간결성 지침(직접 답변·군더더기/반복 금지·짧은 요약)을 추가했습니다.
 - **기타 상한**: 프로젝트 자동 컨텍스트 8,000자(맵 ~2,000자, 검색 6건/40줄, 쿼리 1,500자),
   리뷰 40,000자·diff 8,000자·findings 25개, 편집기 코드 16,000자, 터미널 원본 64,000자/모델 전달
   12,000자, 웹 검색 답변 8,000자·출처 12개, 서브에이전트 보고서 20,000자.
@@ -262,3 +263,8 @@ and 8,000 characters with compact schemas and editor/duplicate de-duplication (c
 Project context, review/diff, editor, terminal, web-search and sub-agent outputs are also bounded.
 v0.10.4 additionally tells the model to prefer dedicated read/search/edit file tools over shell commands
 (`cat`, `grep`, `sed`, redirection) for workspace files, reserving terminal blocks for real commands.
+v0.10.5 tells the model to call the edit tool directly when the file and old/new text are already clear,
+and to request matching lines with surrounding context instead of listing files first.
+v0.10.6 trims the tool protocol boilerplate (single shell/file rule, shorter `task_complete`
+instruction and reminder), renders the tool catalog as compact fenced templates instead of JSON
+schemas so more tools fit within the 8,000-character budget, and adds a short conciseness rule.
