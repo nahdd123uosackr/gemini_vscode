@@ -53,7 +53,10 @@ export class TerminalHistoryService implements vscode.Disposable {
       vscode.window.onDidStartTerminalShellExecution((event) => {
         if (this.live.has(event.execution)) return;
         const cwd = event.execution.cwd?.fsPath;
-        this.track(event.execution);
+        const capture = vscode.workspace
+          .getConfiguration("geminiWeb")
+          .get<boolean>("terminal.captureOutput", true);
+        if (capture) this.track(event.execution);
         this.log(
           `terminal command started: ${event.execution.commandLine.value.slice(0, 160)}${cwd ? ` (cwd ${cwd})` : ""}`,
         );
@@ -178,7 +181,7 @@ export class TerminalHistoryService implements vscode.Disposable {
     cwd?: string,
     options: { timeoutMs?: number; token?: vscode.CancellationToken } = {},
   ): Promise<TerminalRecord> {
-    const timeoutMs = Math.max(1_000, Math.min(options.timeoutMs ?? 120_000, 300_000));
+    const timeoutMs = Math.max(1_000, Math.min(options.timeoutMs ?? 60_000, 300_000));
     const workspaceFolder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
     const runCwd = cwd ?? workspaceFolder;
     // Reuse an existing shell-integrated terminal when possible.

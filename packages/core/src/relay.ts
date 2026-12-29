@@ -7,6 +7,7 @@
 
 import { GeminiWebError } from "./client.js";
 import type { WebModelDef } from "./models.js";
+import type { Citation } from "./parse.js";
 import type { InitTokens, SessionCookies } from "./token.js";
 
 /**
@@ -145,6 +146,8 @@ export interface RelayChunkBody {
   jobId: string;
   text?: string;
   thoughts?: string;
+  /** Web sources Gemini published for `[cite: N]` markers in the text. */
+  citations?: Citation[];
 }
 
 /** POST /relay/done body; `error` set instead of a normal completion. */
@@ -155,4 +158,5 @@ export interface RelayDoneBody {
   code?: number;
   cid?: string;
   rid?: string;
+  citations?: Citation[];
 }

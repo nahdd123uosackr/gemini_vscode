@@ -1,7 +1,14 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { cleanCommitMessage, extractUrls, isConventionalCommit } from "@gemini-vscode/core";
+import {
+  cleanCommitMessage,
+  extractUrls,
+  formatDiagnostics,
+  isConventionalCommit,
+  normalizeApplyEditsInput,
+  type DiagnosticEntry,
+} from "@gemini-vscode/core";
 import {
   commitSelectedFiles,
   findGitRoot,
@@ -60,15 +67,43 @@ function asNumber(value: unknown, fallback: number): number {
   return Number.isFinite(number) ? number : fallback;
 }
 
-function workspaceRoot(): string | undefined {
-  const folder = vscode.workspace.workspaceFolders?.[0];
-  return folder?.uri.scheme === "file" ? folder.uri.fsPath : undefined;
+function workspaceFolders(): vscode.WorkspaceFolder[] {
+  return (vscode.workspace.workspaceFolders ?? []).filter((folder) => folder.uri.scheme === "file");
 }
 
-function requireWorkspaceRoot(): string {
-  const root = workspaceRoot();
+/** Resolve the workspace folder named by `workspaceFolder`, or the first file folder. */
+function workspaceRoot(record?: Record<string, unknown>): string | undefined {
+  const folders = workspaceFolders();
+  const requested = asString(record?.workspaceFolder)?.trim();
+  if (requested) {
+    const wanted = requested.toLowerCase();
+    const found = folders.find(
+      (folder) =>
+        folder.name === requested ||
+        folder.name.toLowerCase() === wanted ||
+        folder.uri.fsPath === requested ||
+        path.basename(folder.uri.fsPath) === requested,
+    );
+    if (!found) {
+      throw new Error(
+        `Workspace folder not found: ${requested}. Available: ${folders.map((folder) => folder.name).join(", ") || "(none)"}`,
+      );
+    }
+    return found.uri.fsPath;
+  }
+  return folders[0]?.uri.fsPath;
+}
+
+function requireWorkspaceRoot(record?: Record<string, unknown>): string {
+  const root = workspaceRoot(record);
   if (!root) throw new Error("No workspace folder is open.");
   return root;
+}
+
+/** Restricted Mode blocks tools with side effects (edits, commands, commits). */
+function trustError(action: string): string | undefined {
+  if (vscode.workspace.isTrusted) return undefined;
+  return `Error: workspace is not trusted; ${action} is disabled in Restricted Mode. Trust the workspace to allow edits, commands and commits.`;
 }
 
 function resolveInside(root: string, inputPath?: string): string {
@@ -146,8 +181,8 @@ async function walkFiles(
 }
 
 async function listFilesTool(input: unknown): Promise<string> {
-  const root = requireWorkspaceRoot();
   const record = asRecord(input);
+  const root = requireWorkspaceRoot(record);
   const start = resolveInside(root, asString(record.path));
   const depth = Math.max(1, Math.min(Math.round(asNumber(record.depth, 2)), 5));
   const maxResults = Math.max(1, Math.min(Math.round(asNumber(record.maxResults, 200)), 500));
@@ -194,8 +229,8 @@ async function listFilesTool(input: unknown): Promise<string> {
 }
 
 async function searchTextTool(input: unknown): Promise<string> {
-  const root = requireWorkspaceRoot();
   const record = asRecord(input);
+  const root = requireWorkspaceRoot(record);
   const query = asString(record.query)?.trim() ?? "";
   if (!query) return "Error: query is required.";
   const start = resolveInside(root, asString(record.path));
@@ -244,8 +279,8 @@ async function searchTextTool(input: unknown): Promise<string> {
 }
 
 async function readFileTool(input: unknown): Promise<string> {
-  const root = requireWorkspaceRoot();
   const record = asRecord(input);
+  const root = requireWorkspaceRoot(record);
   const relInput = asString(record.path)?.trim();
   if (!relInput) return "Error: path is required.";
   const absolute = resolveInside(root, relInput);
@@ -286,14 +321,19 @@ interface EditChange {
 }
 
 async function applyEditsTool(input: unknown, deps: WorkspaceToolDeps): Promise<string> {
-  const root = requireWorkspaceRoot();
+  const untrusted = trustError("applying edits");
+  if (untrusted) return untrusted;
   const record = asRecord(input);
-  const defaultPath = asString(record.path);
-  const edits = Array.isArray(record.edits) ? record.edits : [];
-  const writes = Array.isArray(record.writes) ? record.writes : [];
-  const deletes = Array.isArray(record.deletes) ? record.deletes : [];
-  if (edits.length === 0 && writes.length === 0 && deletes.length === 0) {
-    return "Error: provide at least one of edits, writes or deletes.";
+  const root = requireWorkspaceRoot(record);
+  const normalized = normalizeApplyEditsInput(input);
+  if (normalized.tooMany !== undefined) {
+    return `Error: ${normalized.errors[0] ?? "too many changes"}`;
+  }
+  if (normalized.items.length === 0) {
+    if (normalized.errors.length > 0) {
+      return ["Error: no valid changes:", ...normalized.errors.map((error) => `- ${error}`)].join("\n");
+    }
+    return "Error: provide at least one of edits, operations, writes or deletes.";
   }
   const proposed = new Map<string, string | null>();
   const kinds = new Map<string, EditChange["kind"]>();
@@ -301,50 +341,67 @@ async function applyEditsTool(input: unknown, deps: WorkspaceToolDeps): Promise<
     if (proposed.has(absolute)) return proposed.get(absolute) ?? null;
     return currentFileText(absolute);
   };
-  const fail = (message: string): string => `Error: ${message}`;
-  for (const raw of edits) {
-    const item = asRecord(raw);
-    const filePath = asString(item.path) ?? defaultPath;
-    if (!filePath) return fail("each edit needs a path (or top-level path).");
-    const search = asString(item.search);
-    const replace = asString(item.replace);
-    if (search === undefined || replace === undefined) {
-      return fail(`edit for ${filePath} needs string search and replace.`);
-    }
-    if (!search) return fail(`edit for ${filePath} has an empty search string.`);
-    const absolute = resolveInside(root, filePath);
-    const rel = relativePath(root, absolute);
-    const current = await readCurrent(absolute);
-    if (current === null) return fail(`cannot edit missing file ${rel}; use writes to create it.`);
-    const first = current.indexOf(search);
-    if (first < 0) return fail(`search text not found in ${rel}: ${JSON.stringify(search.slice(0, 120))}`);
-    const second = current.indexOf(search, first + 1);
-    if (second >= 0) {
-      return fail(
-        `search text matches more than once in ${rel}. Include more surrounding context so the edit is exact.`,
+  const errors: string[] = [...normalized.errors];
+  for (const item of normalized.items) {
+    try {
+      const absolute = resolveInside(root, item.path);
+      const rel = relativePath(root, absolute);
+      if (item.operation === "delete") {
+        const current = await readCurrent(absolute);
+        if (current === null) {
+          errors.push(`${rel}: cannot delete missing file.`);
+          continue;
+        }
+        proposed.set(absolute, null);
+        kinds.set(absolute, "delete");
+        continue;
+      }
+      if (item.operation === "create") {
+        const content = item.content ?? "";
+        const existing = proposed.has(absolute)
+          ? proposed.get(absolute)
+          : await currentFileText(absolute);
+        proposed.set(absolute, content);
+        kinds.set(absolute, existing === null || existing === undefined ? "create" : "write");
+        continue;
+      }
+      const search = item.search ?? "";
+      const replace = item.replace ?? "";
+      const current = await readCurrent(absolute);
+      if (current === null) {
+        errors.push(`${rel}: cannot edit missing file; use create/operation or writes.`);
+        continue;
+      }
+      const first = current.indexOf(search);
+      if (first < 0) {
+        errors.push(
+          `${rel}: search text not found: ${JSON.stringify(search.slice(0, 120))}`,
+        );
+        continue;
+      }
+      const second = current.indexOf(search, first + 1);
+      if (second >= 0) {
+        errors.push(
+          `${rel}: search text matches more than once. Include more surrounding context so the edit is exact.`,
+        );
+        continue;
+      }
+      proposed.set(
+        absolute,
+        current.slice(0, first) + replace + current.slice(first + search.length),
+      );
+      kinds.set(absolute, "edit");
+    } catch (error) {
+      errors.push(
+        `${item.path}: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
-    proposed.set(absolute, current.slice(0, first) + replace + current.slice(first + search.length));
-    kinds.set(absolute, "edit");
   }
-  for (const raw of writes) {
-    const item = asRecord(raw);
-    const filePath = asString(item.path);
-    const content = asString(item.content);
-    if (!filePath || content === undefined) return fail("each write needs string path and content.");
-    const absolute = resolveInside(root, filePath);
-    const existing = proposed.has(absolute) ? proposed.get(absolute) : await currentFileText(absolute);
-    proposed.set(absolute, content);
-    kinds.set(absolute, existing === null || existing === undefined ? "create" : "write");
-  }
-  for (const raw of deletes) {
-    const filePath = typeof raw === "string" ? raw : asString(asRecord(raw).path);
-    if (!filePath) return fail("each delete needs a path string.");
-    const absolute = resolveInside(root, filePath);
-    const current = await readCurrent(absolute);
-    if (current === null) return fail(`cannot delete missing file ${relativePath(root, absolute)}.`);
-    proposed.set(absolute, null);
-    kinds.set(absolute, "delete");
+  if (proposed.size === 0) {
+    return [
+      "Error: no changes staged.",
+      ...errors.map((error) => `- ${error}`),
+    ].join("\n");
   }
   const staged: string[] = [];
   for (const [absolute, content] of proposed) {
@@ -366,26 +423,34 @@ async function applyEditsTool(input: unknown, deps: WorkspaceToolDeps): Promise<
   return [
     `Staged ${staged.length} file change(s) for user review (NOT applied to disk yet):`,
     ...staged.map((rel) => `- ${rel}`),
+    ...(errors.length > 0
+      ? [`Errors (${errors.length}):`, ...errors.map((error) => `- ${error}`)]
+      : []),
     "The user decides with Keep/Undo in the diff review; do not assume the files are changed until the tool result says so.",
   ].join("\n");
 }
 
 function diagnosticsTool(input: unknown): string {
   const record = asRecord(input);
+  if (!workspaceRoot(record)) return "No workspace folder is open.";
+  const root = requireWorkspaceRoot(record);
   let filter: string | undefined;
-  if (asString(record.path)) {
-    const root = requireWorkspaceRoot();
-    filter = path.resolve(root, asString(record.path)!);
+  const requestedPath = asString(record.path);
+  if (requestedPath) {
+    filter = resolveInside(root, requestedPath);
+  } else if (asString(record.workspaceFolder)?.trim()) {
+    // Restrict to the selected folder when workspaceFolder is explicit.
+    filter = root;
   }
-  const lines: string[] = [];
-  let total = 0;
+  const entries: DiagnosticEntry[] = [];
   for (const [uri, diagnostics] of vscode.languages.getDiagnostics()) {
     if (uri.scheme !== "file") continue;
     if (filter && uri.fsPath !== filter && !uri.fsPath.startsWith(`${filter}${path.sep}`)) continue;
-    const rel = workspaceRoot() ? relativePath(workspaceRoot()!, uri.fsPath) : uri.fsPath;
+    const rel =
+      uri.fsPath === root || uri.fsPath.startsWith(`${root}${path.sep}`)
+        ? relativePath(root, uri.fsPath)
+        : vscode.workspace.asRelativePath(uri, false) || uri.fsPath;
     for (const diagnostic of diagnostics) {
-      total += 1;
-      if (lines.length >= 100) continue;
       const severity =
         diagnostic.severity === vscode.DiagnosticSeverity.Error
           ? "error"
@@ -394,21 +459,27 @@ function diagnosticsTool(input: unknown): string {
             : diagnostic.severity === vscode.DiagnosticSeverity.Information
               ? "info"
               : "hint";
-      const source = diagnostic.source ? ` [${diagnostic.source}]` : "";
-      lines.push(
-        `${severity} ${rel}:${diagnostic.range.start.line + 1}:${diagnostic.range.start.character + 1} ${diagnostic.message}${source}`,
-      );
+      entries.push({
+        path: rel,
+        line: diagnostic.range.start.line + 1,
+        column: diagnostic.range.start.character + 1,
+        severity,
+        message: diagnostic.message,
+        ...(diagnostic.source ? { source: diagnostic.source } : {}),
+      });
     }
   }
-  if (total === 0) return "No diagnostics reported in the workspace.";
-  const suffix = total > lines.length ? `\n… (${total - lines.length} more diagnostics omitted)` : "";
-  return `${lines.join("\n")}${suffix}`;
+  return formatDiagnostics(entries, {
+    severity: record.severity,
+    ...(filter && filter !== root ? { path: relativePath(root, filter) } : {}),
+  });
 }
 
 async function gitInfoTool(input: unknown): Promise<string> {
-  const root = await findGitRoot();
-  if (!root) return "Not inside a git repository.";
   const record = asRecord(input);
+  const folder = workspaceRoot(record);
+  const root = await findGitRoot(folder);
+  if (!root) return "Not inside a git repository.";
   const action = asString(record.action) ?? "status";
   if (action === "diff") {
     const diff = await getWorkingDiff(root, 80_000);
@@ -454,9 +525,9 @@ function commitPrompt(diff: string, recentSubjects: readonly string[]): string {
 
 export async function generateCommitMessage(
   deps: Pick<WorkspaceToolDeps, "store" | "server" | "log">,
-  options: { staged?: boolean; updateScm?: boolean } = {},
+  options: { staged?: boolean; updateScm?: boolean; workspaceRoot?: string } = {},
 ): Promise<{ root: string; message: string; scmUpdated: boolean }> {
-  const root = await findGitRoot();
+  const root = await findGitRoot(options.workspaceRoot);
   if (!root) throw new Error("Not inside a git repository.");
   const status = await getGitStatus(root);
   let diff = "";
@@ -484,7 +555,11 @@ async function generateCommitMessageTool(
   deps: Pick<WorkspaceToolDeps, "store" | "server" | "log">,
 ): Promise<string> {
   const record = asRecord(input);
-  const result = await generateCommitMessage(deps, { staged: record.staged === true });
+  const folder = workspaceRoot(record);
+  const result = await generateCommitMessage(deps, {
+    staged: record.staged === true,
+    workspaceRoot: folder,
+  });
   return [
     result.message,
     "",
@@ -495,29 +570,47 @@ async function generateCommitMessageTool(
 }
 
 async function gitCommitTool(input: unknown): Promise<string> {
-  const root = await findGitRoot();
-  if (!root) return "Not inside a git repository.";
+  const untrusted = trustError("committing");
+  if (untrusted) return untrusted;
   const record = asRecord(input);
+  const folder = workspaceRoot(record);
+  const root = await findGitRoot(folder);
+  if (!root) return "Not inside a git repository.";
   const message = asString(record.message)?.trim() ?? "";
   if (!message) return "Error: message is required.";
   if (!isConventionalCommit(message)) {
     return "Error: commit message must follow Conventional Commits (e.g. `feat(scope): summary`). Ask for a rewritten message or call gemini_generate_commit_message first.";
   }
-  const files = Array.isArray(record.files)
-    ? record.files.filter((file): file is string => typeof file === "string" && file.trim().length > 0)
+  const rawFiles = Array.isArray(record.files)
+    ? record.files
+    : Array.isArray(record.paths)
+      ? record.paths
+      : undefined;
+  const files = rawFiles
+    ? rawFiles.filter((file): file is string => typeof file === "string" && file.trim().length > 0)
     : undefined;
+  const stageAll = record.stageAll === true;
   const status = await getGitStatus(root);
-  const selected = files && files.length > 0 ? files : status.changed.map((file) => file.path);
+  const selected = stageAll
+    ? status.changed.map((file) => file.path)
+    : files && files.length > 0
+      ? files
+      : status.changed.map((file) => file.path);
   if (selected.length === 0) return "There are no changes to commit.";
   const firstLine = message.split(/\r?\n/, 1)[0];
   const fileList = selected.slice(0, 25).join("\n");
   const choice = await vscode.window.showWarningMessage(
-    `Create a git commit with this message?\n\n${firstLine}\n\nFiles (${selected.length}):\n${fileList}${selected.length > 25 ? "\n…" : ""}`,
+    `Create a git commit with this message?\n\n${firstLine}\n\nFiles (${selected.length}):\n${fileList}${selected.length > 25 ? "\n…" : ""}${stageAll ? "\n\nAll changes will be staged first." : ""}`,
     { modal: true },
     "Commit",
   );
   if (choice !== "Commit") return "Cancelled by user; nothing was committed.";
-  const result = await commitSelectedFiles(root, message, selected);
+  const result = await commitSelectedFiles(
+    root,
+    message,
+    files && files.length > 0 && !stageAll ? files : undefined,
+    { stageAll },
+  );
   return `Committed ${result.committed.length} file(s) as ${result.hash}:\n${result.committed.join("\n")}`;
 }
 
@@ -528,14 +621,16 @@ function looksDestructive(command: string): boolean {
 }
 
 async function runCommandTool(input: unknown, deps: WorkspaceToolDeps, token: vscode.CancellationToken): Promise<string> {
-  const root = requireWorkspaceRoot();
+  const untrusted = trustError("running commands");
+  if (untrusted) return untrusted;
   const record = asRecord(input);
+  const root = requireWorkspaceRoot(record);
   const command = asString(record.command)?.trim() ?? "";
   if (!command) return "Error: command is required.";
   const cwd = resolveInside(root, asString(record.cwd));
   const timeoutSeconds = Math.max(
     1,
-    Math.min(Math.round(asNumber(record.timeoutSeconds, 120)), 300),
+    Math.min(Math.round(asNumber(record.timeoutSeconds, 60)), 300),
   );
   const warning = looksDestructive(command)
     ? "\n\n⚠ This pattern looks destructive. Review it carefully."
@@ -581,10 +676,13 @@ function lastTerminalTool(deps: WorkspaceToolDeps): string {
 
 function searchProjectTool(input: unknown, deps: WorkspaceToolDeps): string {
   const record = asRecord(input);
+  if (!deps.index.enabled) {
+    return "Project index is disabled in untrusted workspaces or via geminiWeb.index.enabled.";
+  }
   const query = asString(record.query)?.trim() ?? "";
   if (!query) return "Error: query is required.";
   const limit = Math.max(1, Math.min(Math.round(asNumber(record.limit, 10)), 30));
-  const hits = deps.index.search(query, limit);
+  const hits = deps.index.search(query, limit, asString(record.workspaceFolder));
   if (hits.length === 0) return "No project-index matches (the index may still be building).";
   return hits
     .map(
@@ -596,12 +694,16 @@ function searchProjectTool(input: unknown, deps: WorkspaceToolDeps): string {
 
 function projectMapTool(input: unknown, deps: WorkspaceToolDeps): string {
   const record = asRecord(input);
+  if (!deps.index.enabled) {
+    return "Project index is disabled in untrusted workspaces or via geminiWeb.index.enabled.";
+  }
+  const folder = asString(record.workspaceFolder);
   const filePath = asString(record.path);
   if (filePath) {
-    const outline = deps.index.outline(filePath);
+    const outline = deps.index.outline(filePath, folder);
     return outline ?? `File not in the project index: ${filePath}`;
   }
-  return deps.index.mapText();
+  return deps.index.mapText(folder);
 }
 
 async function webSearchTool(input: unknown, deps: WorkspaceToolDeps): Promise<string> {
@@ -613,9 +715,9 @@ async function webSearchTool(input: unknown, deps: WorkspaceToolDeps): Promise<s
   const result = await completeGeminiText(
     deps,
     [
-      `Search the web for: ${query}`,
+      `Search Google for: ${query}`,
       "",
-      "Use Google Search / current web sources if available. Give a concise, up-to-date answer and include the source URLs you used.",
+      "Use Google Search to find current sources. Give a concise, up-to-date answer and cite the source URLs you used (markdown links or [cite: N] markers).",
     ].join("\n"),
     {
       configKey: "web.model",
@@ -625,12 +727,37 @@ async function webSearchTool(input: unknown, deps: WorkspaceToolDeps): Promise<s
   );
   const rawText = result.text.trim();
   if (!rawText) return "Web search returned no text.";
-  const text = rawText.length > MAX_WEB_ANSWER_CHARS
-    ? `${rawText.slice(0, MAX_WEB_ANSWER_CHARS)}\n… (answer truncated)`
-    : rawText;
-  const urls = extractUrls(rawText).slice(0, MAX_WEB_SOURCES);
-  return urls.length > 0
-    ? `${text}\n\nSources:\n${urls.map((url, index) => `${index + 1}. ${url}`).join("\n")}`
+  const normalized = rawText.replace(/\[cite:\s*([\d,\s]+)\]/g, (_match, numbers: string) =>
+    numbers
+      .split(",")
+      .map((value) => value.trim())
+      .filter(Boolean)
+      .map((value) => `[${value}]`)
+      .join(""),
+  );
+  const text = normalized.length > MAX_WEB_ANSWER_CHARS
+    ? `${normalized.slice(0, MAX_WEB_ANSWER_CHARS)}\n… (answer truncated)`
+    : normalized;
+  const sourceLines: string[] = [];
+  const seen = new Set<string>();
+  let sourceIndex = 1;
+  for (const citation of result.citations) {
+    if (seen.has(citation.url)) continue;
+    seen.add(citation.url);
+    sourceLines.push(
+      `${citation.id || sourceIndex}. ${citation.title ? `${citation.title} — ` : ""}${citation.url}`,
+    );
+    sourceIndex += 1;
+    if (sourceLines.length >= MAX_WEB_SOURCES) break;
+  }
+  for (const url of extractUrls(rawText)) {
+    if (seen.has(url) || sourceLines.length >= MAX_WEB_SOURCES) continue;
+    seen.add(url);
+    sourceLines.push(`${sourceIndex}. ${url}`);
+    sourceIndex += 1;
+  }
+  return sourceLines.length > 0
+    ? `${text}\n\nSources:\n${sourceLines.join("\n")}`
     : text;
 }
 
@@ -638,6 +765,7 @@ async function spawnAgentsTool(
   input: unknown,
   deps: WorkspaceToolDeps,
   token: vscode.CancellationToken,
+  toolInvocationToken?: vscode.ChatParticipantToolToken,
 ): Promise<string> {
   const enabled = vscode.workspace.getConfiguration("geminiWeb").get<boolean>("subagents.enabled", true);
   if (!enabled) return "Sub-agents are disabled (geminiWeb.subagents.enabled = false).";
@@ -660,7 +788,7 @@ async function spawnAgentsTool(
       title: `Gemini sub-agents (${tasks.length})`,
       cancellable: false,
     },
-    () => runSubagents(tasks, deps, token),
+    () => runSubagents(tasks, deps, token, toolInvocationToken),
   );
   return results
     .map((result, index) => {
@@ -684,14 +812,18 @@ export function registerWorkspaceTools(deps: WorkspaceToolDeps): RegisteredWorks
   const toolNames: string[] = [];
   const register = <T>(
     name: string,
-    handler: (input: unknown, token: vscode.CancellationToken) => Promise<string> | string,
+    handler: (
+      input: unknown,
+      token: vscode.CancellationToken,
+      toolInvocationToken?: vscode.ChatParticipantToolToken,
+    ) => Promise<string> | string,
   ): void => {
     toolNames.push(name);
     disposables.push(
       vscode.lm.registerTool<T>(name, {
         async invoke(options, token) {
           try {
-            const text = await handler(options.input, token);
+            const text = await handler(options.input, token, options.toolInvocationToken);
             return textResult(text);
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
@@ -716,7 +848,9 @@ export function registerWorkspaceTools(deps: WorkspaceToolDeps): RegisteredWorks
   register("gemini_search_project", (input) => searchProjectTool(input, deps));
   register("gemini_project_map", (input) => projectMapTool(input, deps));
   register("gemini_web_search", (input) => webSearchTool(input, deps));
-  register("gemini_spawn_agents", (input, token) => spawnAgentsTool(input, deps, token));
+  register("gemini_spawn_agents", (input, token, invocationToken) =>
+    spawnAgentsTool(input, deps, token, invocationToken),
+  );
 
   return { disposables, toolNames };
 }

@@ -3,6 +3,7 @@ import {
   deltaFromSnapshot,
   extractEvents,
   FrameParser,
+  type Citation,
   type StreamEvent,
 } from "./parse.js";
 import { toApiContents, type ChatMessageLike } from "./prompt.js";
@@ -56,6 +57,8 @@ export function messageForErrorCode(code: number): string {
 export interface StreamCallbacks {
   onText?: (delta: string) => void;
   onThoughts?: (delta: string) => void;
+  /** Web sources Gemini published for `[cite: N]` markers in the text. */
+  onCitations?: (citations: Citation[]) => void;
   signal?: AbortSignal;
   /** Diagnostics line (status, frame counts, empty-stream warnings). Never carries secrets or prompt text. */
   onLog?: (message: string) => void;
@@ -66,6 +69,7 @@ export interface StreamResult {
   rid: string;
   text: string;
   thoughts: string;
+  citations: Citation[];
   tokens: InitTokens;
 }
 
@@ -107,6 +111,7 @@ export async function fetchInitTokens(
 interface Accumulator {
   lastTextByRcid: Map<string, string>;
   lastThoughtsByRcid: Map<string, string>;
+  citations: Map<number, Citation>;
   cid: string;
   rid: string;
   text: string;
@@ -117,6 +122,7 @@ function newAccumulator(): Accumulator {
   return {
     lastTextByRcid: new Map(),
     lastThoughtsByRcid: new Map(),
+    citations: new Map(),
     cid: "",
     rid: "",
     text: "",
@@ -150,6 +156,21 @@ function handleEvent(
   acc.lastThoughtsByRcid.set(first.rcid, thoughtsDelta.full);
   acc.thoughts = thoughtsDelta.full;
   if (thoughtsDelta.delta) callbacks.onThoughts?.(thoughtsDelta.delta);
+
+  if (first.citations.length > 0) {
+    let added = false;
+    for (const citation of first.citations) {
+      if (!acc.citations.has(citation.id)) {
+        acc.citations.set(citation.id, citation);
+        added = true;
+      }
+    }
+    if (added) {
+      callbacks.onCitations?.(
+        [...acc.citations.values()].sort((a, b) => a.id - b.id),
+      );
+    }
+  }
 }
 
 export interface WebGenerateInput {
@@ -249,7 +270,14 @@ export async function streamGeminiWeb(input: WebGenerateInput): Promise<StreamRe
         "likely free-tier quota for this model, prompt over context, or an upstream empty reply",
     );
   }
-  return { cid: acc.cid, rid: acc.rid, text: acc.text, thoughts: acc.thoughts, tokens };
+  return {
+    cid: acc.cid,
+    rid: acc.rid,
+    text: acc.text,
+    thoughts: acc.thoughts,
+    citations: [...acc.citations.values()].sort((a, b) => a.id - b.id),
+    tokens,
+  };
 }
 
 /** Extract the text delta from one `data:` line of the API SSE stream. */

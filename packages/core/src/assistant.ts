@@ -59,6 +59,58 @@ export function buildConcisenessInstruction(): string {
   return "Be concise: answer directly, skip filler and restating the request, and keep summaries short.";
 }
 
+/** Short markdown formatting rule (kept compact; the reminder goes at the end of the prompt). */
+export function buildMarkdownInstruction(): string {
+  return "Reply in Markdown. Put code of 2+ lines in ``` fences with a language; inline code only for identifiers, paths, commands and short snippets. Keep it brief.";
+}
+
+/** Final markdown reminder placed after the transcript, next to the question. */
+export const MARKDOWN_REMINDER =
+  "Reminder: use Markdown; fence multi-line code with its language.";
+
+/**
+ * Detects a model stuck emitting the exact same short substring over and
+ * over — a known "degenerate repetition loop" failure mode, distinct from
+ * ordinary repetitive-looking code (real content essentially never repeats a
+ * tiny (<=32 char) unit for hundreds of characters with zero variation).
+ */
+export class RunawayRepetitionGuard {
+  private tail = "";
+  private readonly windowChars: number;
+  private readonly maxPeriod: number;
+
+  constructor(windowChars = 400, maxPeriod = 32) {
+    this.windowChars = windowChars;
+    this.maxPeriod = maxPeriod;
+  }
+
+  /** Feed the next chunk of raw text. Returns true once the trailing window
+   * is exactly periodic with a short period — almost certainly a stuck loop. */
+  push(delta: string): boolean {
+    if (!delta) return false;
+    this.tail = (this.tail + delta).slice(-this.windowChars);
+    if (this.tail.length < this.windowChars) return false;
+    for (let period = 1; period <= this.maxPeriod; period += 1) {
+      if (isExactlyPeriodic(this.tail, period)) return true;
+    }
+    return false;
+  }
+
+  reset(): void {
+    this.tail = "";
+  }
+}
+
+/** True when `text` is exactly periodic with `period` across its whole
+ * length, requiring at least 8 repeats before trusting the signal. */
+function isExactlyPeriodic(text: string, period: number): boolean {
+  if (text.length < period * 8) return false;
+  for (let i = 0; i + period < text.length; i += 1) {
+    if (text[i] !== text[i + period]) return false;
+  }
+  return true;
+}
+
 /** Working-style instructions chosen by the skill settings. */
 export function renderSkillsPrompt(flags: SkillFlags): string {
   const parts: string[] = [];

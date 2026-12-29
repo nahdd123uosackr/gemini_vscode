@@ -1,7 +1,7 @@
 {
   "name": "gemini-web-vscode",
   "displayName": "Gemini Web for VS Code (unofficial)",
-  "version": "0.10.6",
+  "version": "0.11.0",
   "description": "Use your gemini.google.com session (Google AI Free / Pro / Ultra) as chat models in VS Code Copilot Chat. No API key needed. Unofficial; not affiliated with Google.",
   "publisher": "nahdd123uosackr",
   "license": "MIT",
@@ -65,7 +65,7 @@
         "icon": "$(sparkle)",
         "welcomeTitle": "Gemini Web Task",
         "welcomeMessage": "Run tasks as Gemini Web sessions with resumable history",
-        "inputPlaceholder": "Delegate a task to Gemini Web…",
+        "inputPlaceholder": "Delegate a task to Gemini Web\u2026",
         "order": 9,
         "description": "Task sessions backed by gemini.google.com (unofficial client; text-only in this version)"
       }
@@ -167,7 +167,7 @@
       },
       {
         "command": "geminiWeb.editCode",
-        "title": "Edit Code…",
+        "title": "Edit Code\u2026",
         "category": "Gemini Web",
         "icon": "$(edit)"
       },
@@ -178,7 +178,7 @@
       },
       {
         "command": "geminiWeb.askAboutCode",
-        "title": "Ask About This Code…",
+        "title": "Ask About This Code\u2026",
         "category": "Gemini Web"
       },
       {
@@ -274,7 +274,7 @@
       },
       {
         "command": "geminiWeb.searchProject",
-        "title": "Search the Project…",
+        "title": "Search the Project\u2026",
         "category": "Gemini Web",
         "icon": "$(search)"
       },
@@ -446,7 +446,7 @@
         "geminiWeb.debug.deep": {
           "type": "boolean",
           "default": false,
-          "description": "Deep debug mode: record detailed request/response traces in the in-memory log (secrets are redacted). Toggle with “Gemini Web: Toggle Deep Debug Mode”; export with “Export Log”."
+          "description": "Deep debug mode: record detailed request/response traces in the in-memory log (secrets are redacted). Toggle with \u201cGemini Web: Toggle Deep Debug Mode\u201d; export with \u201cExport Log\u201d."
         },
         "geminiWeb.language": {
           "type": "string",
@@ -459,10 +459,20 @@
           "default": "auto",
           "description": "Language used for Gemini replies. auto follows VS Code's display language (Korean/Spanish), otherwise mirrors the user's language."
         },
+        "geminiWeb.terminal.captureOutput": {
+          "type": "boolean",
+          "default": true,
+          "description": "Capture output of shell-integrated VS Code terminals for gemini_last_terminal_command. Turn off to avoid keeping terminal output in memory."
+        },
+        "geminiWeb.editor.codeActions": {
+          "type": "boolean",
+          "default": true,
+          "description": "Offer Gemini Web code actions (explain, fix, document, tests, review) in the editor lightbulb and context menu."
+        },
         "geminiWeb.editor.model": {
           "type": "string",
           "default": "auto",
-          "description": "Model used by editor actions (edit/explain/fix/document/tests/review). Use “auto” for Gemini Auto (or the first API model when only an API key is set), or a model id such as gemini-3-pro."
+          "description": "Model used by editor actions (edit/explain/fix/document/tests/review). Use \u201cauto\u201d for Gemini Auto (or the first API model when only an API key is set), or a model id such as gemini-3-pro."
         },
         "geminiWeb.git.model": {
           "type": "string",
@@ -617,7 +627,7 @@
         "geminiWeb.autoCommit.enabled": {
           "type": "boolean",
           "default": false,
-          "description": "Enable idle-based auto-commit for this workspace (toggle with “Turn Auto-commit On/Off”)."
+          "description": "Enable idle-based auto-commit for this workspace (toggle with \u201cTurn Auto-commit On/Off\u201d)."
         },
         "geminiWeb.autoCommit.mode": {
           "type": "string",
@@ -874,6 +884,10 @@
               "minimum": 1,
               "maximum": 500,
               "description": "Maximum entries (default 200)."
+            },
+            "workspaceFolder": {
+              "type": "string",
+              "description": "Optional workspace folder name (multi-root workspaces); defaults to the first folder."
             }
           }
         }
@@ -910,6 +924,10 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 200
+            },
+            "workspaceFolder": {
+              "type": "string",
+              "description": "Optional workspace folder name (multi-root workspaces); defaults to the first folder."
             }
           }
         }
@@ -942,6 +960,10 @@
             "end_line": {
               "type": "integer",
               "minimum": 1
+            },
+            "workspaceFolder": {
+              "type": "string",
+              "description": "Optional workspace folder name (multi-root workspaces); defaults to the first folder."
             }
           }
         }
@@ -949,7 +971,7 @@
       {
         "name": "gemini_apply_edits",
         "displayName": "Gemini: Apply Edits",
-        "modelDescription": "Stage exact search/replace edits, full-file writes or file deletions in the user's Keep/Undo review buffer. Files are NOT written until the user keeps them. For edits, each search string must match exactly once.",
+        "modelDescription": "Stage exact search/replace edits, full-file writes or file deletions in the user's Keep/Undo review buffer (max 20 changes). Files are NOT written until the user keeps them. Accepts edits (search/replace or operation replace/create/delete), writes, deletes, or an operations array; per-item errors are reported without discarding valid items.",
         "userDescription": "Stage file edits for review",
         "toolReferenceName": "geminiApplyEdits",
         "canBeReferencedInPrompt": true,
@@ -963,24 +985,79 @@
           "properties": {
             "path": {
               "type": "string",
-              "description": "Default path for edit items that omit their own path."
+              "description": "Default path for change items that omit their own path."
+            },
+            "workspaceFolder": {
+              "type": "string",
+              "description": "Optional workspace folder name (multi-root workspaces); defaults to the first folder."
             },
             "edits": {
               "type": "array",
               "items": {
                 "type": "object",
-                "required": [
-                  "search",
-                  "replace"
-                ],
                 "properties": {
                   "path": {
                     "type": "string"
+                  },
+                  "operation": {
+                    "type": "string",
+                    "enum": [
+                      "replace",
+                      "create",
+                      "delete"
+                    ],
+                    "description": "Defaults to replace, or create when content is provided without search."
                   },
                   "search": {
                     "type": "string"
                   },
                   "replace": {
+                    "type": "string"
+                  },
+                  "oldText": {
+                    "type": "string",
+                    "description": "Synonym for search."
+                  },
+                  "newText": {
+                    "type": "string",
+                    "description": "Synonym for replace (or content for create)."
+                  },
+                  "content": {
+                    "type": "string",
+                    "description": "Full content for create/write."
+                  }
+                }
+              }
+            },
+            "operations": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "operation": {
+                    "type": "string",
+                    "enum": [
+                      "replace",
+                      "create",
+                      "delete"
+                    ]
+                  },
+                  "search": {
+                    "type": "string"
+                  },
+                  "replace": {
+                    "type": "string"
+                  },
+                  "oldText": {
+                    "type": "string"
+                  },
+                  "newText": {
+                    "type": "string"
+                  },
+                  "content": {
                     "type": "string"
                   }
                 }
@@ -991,8 +1068,7 @@
               "items": {
                 "type": "object",
                 "required": [
-                  "path",
-                  "content"
+                  "path"
                 ],
                 "properties": {
                   "path": {
@@ -1000,6 +1076,10 @@
                   },
                   "content": {
                     "type": "string"
+                  },
+                  "newText": {
+                    "type": "string",
+                    "description": "Synonym for content."
                   }
                 }
               }
@@ -1031,6 +1111,19 @@
             "path": {
               "type": "string",
               "description": "Optional file or directory to filter."
+            },
+            "workspaceFolder": {
+              "type": "string",
+              "description": "Optional workspace folder name (multi-root workspaces); defaults to the first folder."
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "warning",
+                "all"
+              ],
+              "description": "Filter by minimum severity: error, warning (error+warning) or all. Default all."
             }
           }
         }
@@ -1058,6 +1151,10 @@
                 "log"
               ],
               "description": "Default: status."
+            },
+            "workspaceFolder": {
+              "type": "string",
+              "description": "Optional workspace folder name (multi-root workspaces); defaults to the first folder."
             }
           }
         }
@@ -1080,6 +1177,10 @@
             "staged": {
               "type": "boolean",
               "description": "Prefer the staged diff when available."
+            },
+            "workspaceFolder": {
+              "type": "string",
+              "description": "Optional workspace folder name (multi-root workspaces); defaults to the first folder."
             }
           }
         }
@@ -1112,6 +1213,21 @@
                 "type": "string"
               },
               "description": "Optional explicit files; defaults to all changed files."
+            },
+            "workspaceFolder": {
+              "type": "string",
+              "description": "Optional workspace folder name (multi-root workspaces); defaults to the first folder."
+            },
+            "stageAll": {
+              "type": "boolean",
+              "description": "Stage all changes before committing (default false: stage only the selected files)."
+            },
+            "paths": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Optional explicit paths (alias for files)."
             }
           }
         }
@@ -1144,7 +1260,12 @@
             "timeoutSeconds": {
               "type": "integer",
               "minimum": 1,
-              "maximum": 300
+              "maximum": 300,
+              "description": "Timeout in seconds (default 60, max 300)."
+            },
+            "workspaceFolder": {
+              "type": "string",
+              "description": "Optional workspace folder name (multi-root workspaces); defaults to the first folder."
             }
           }
         }
@@ -1191,6 +1312,10 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 30
+            },
+            "workspaceFolder": {
+              "type": "string",
+              "description": "Optional workspace folder name (multi-root workspaces); defaults to the first folder."
             }
           }
         }
@@ -1213,6 +1338,10 @@
             "path": {
               "type": "string",
               "description": "Optional file path for a focused outline."
+            },
+            "workspaceFolder": {
+              "type": "string",
+              "description": "Optional workspace folder name (multi-root workspaces); defaults to the first folder."
             }
           }
         }
@@ -1220,7 +1349,7 @@
       {
         "name": "gemini_web_search",
         "displayName": "Gemini: Web Search",
-        "modelDescription": "Search the web using a separate Gemini web request and return a summary with source URLs.",
+        "modelDescription": "Search the web using a separate Gemini web request and return a summary with source URLs and any citations Gemini provides.",
         "userDescription": "Search the web with Gemini",
         "toolReferenceName": "geminiWebSearch",
         "canBeReferencedInPrompt": true,
@@ -1244,7 +1373,7 @@
       {
         "name": "gemini_spawn_agents",
         "displayName": "Gemini: Spawn Sub-agents",
-        "modelDescription": "Delegate one or more bounded tasks to isolated sub-agents that run in parallel with workspace tools and return concise summaries.",
+        "modelDescription": "Delegate one or more bounded tasks to isolated sub-agents that run in parallel with workspace tools (including edits staged for review and confirmed commands) and return concise summaries.",
         "userDescription": "Delegate to sub-agents",
         "toolReferenceName": "geminiSpawnAgents",
         "canBeReferencedInPrompt": true,

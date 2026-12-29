@@ -1,3 +1,4 @@
+import * as path from "node:path";
 import * as vscode from "vscode";
 import {
   buildProjectIndex,
@@ -71,10 +72,15 @@ function workspaceRelative(path: string): string {
   return path.replace(/\\/g, "/").replace(/^\/+/, "");
 }
 
-/** Workspace project index with background rebuilds and file watching. */
+interface FolderIndex {
+  folder: vscode.WorkspaceFolder;
+  sources: Map<string, string>;
+  index: ProjectIndexData | undefined;
+}
+
+/** Workspace project index (one index per workspace folder) with background rebuilds. */
 export class ProjectIndexService implements vscode.Disposable {
-  private sources = new Map<string, string>();
-  private index: ProjectIndexData | undefined;
+  private folders: FolderIndex[] = [];
   private building: Promise<void> | undefined;
   private readonly disposables: vscode.Disposable[] = [];
   private rebuildTimer: ReturnType<typeof setTimeout> | undefined;
@@ -98,7 +104,7 @@ export class ProjectIndexService implements vscode.Disposable {
   }
 
   get fileCount(): number {
-    return this.index?.files.size ?? 0;
+    return this.folders.reduce((total, entry) => total + (entry.index?.files.size ?? 0), 0);
   }
 
   get enabled(): boolean {
@@ -136,15 +142,14 @@ export class ProjectIndexService implements vscode.Disposable {
     return patterns.map(globToRegExp);
   }
 
-  private isExcluded(path: string): boolean {
-    return this.customExcludes.some((pattern) => pattern.test(path));
+  private isExcluded(pathValue: string): boolean {
+    return this.customExcludes.some((pattern) => pattern.test(pathValue));
   }
 
   async initialize(): Promise<void> {
     if (this.watcher) this.watcher.dispose();
     if (!this.enabled) {
-      this.sources.clear();
-      this.index = undefined;
+      this.folders = [];
       return;
     }
     this.watcher = vscode.workspace.createFileSystemWatcher("**/*");
@@ -179,15 +184,28 @@ export class ProjectIndexService implements vscode.Disposable {
     }
   }
 
+  private workspaceFileFolders(): vscode.WorkspaceFolder[] {
+    return (vscode.workspace.workspaceFolders ?? []).filter((folder) => folder.uri.scheme === "file");
+  }
+
+  private relativeTo(folder: vscode.WorkspaceFolder, fsPath: string): string {
+    return workspaceRelative(path.relative(folder.uri.fsPath, fsPath));
+  }
+
   private async scanAndBuild(): Promise<void> {
     const started = Date.now();
     this.customExcludes = this.configuredExcludes();
-    const root = vscode.workspace.workspaceFolders?.[0]?.uri;
-    if (!root) {
-      this.sources.clear();
-      this.index = undefined;
+    const workspaceFolders = this.workspaceFileFolders();
+    if (workspaceFolders.length === 0) {
+      this.folders = [];
       return;
     }
+    const entries = workspaceFolders.map<FolderIndex>((folder) => ({
+      folder,
+      sources: new Map<string, string>(),
+      index: undefined,
+    }));
+    const entryByUri = new Map(entries.map((entry) => [entry.folder.uri.toString(), entry]));
     const excludeGlobs = [
       ...BASELINE_IGNORES,
       ...(vscode.workspace.getConfiguration("geminiWeb").get<string[]>("index.exclude", []) ?? []),
@@ -195,19 +213,22 @@ export class ProjectIndexService implements vscode.Disposable {
     const exclude = excludeGlobs.length === 1 ? excludeGlobs[0] : `{${excludeGlobs.join(",")}}`;
     const maxFiles = Math.max(1, Math.min(this.maxFiles, 20_000));
     const uris = await vscode.workspace.findFiles("**/*", exclude, Math.min(maxFiles * 3, 50_000));
-    const sources = new Map<string, string>();
-    const candidates = uris
-      .map((uri) => ({ uri, rel: workspaceRelative(vscode.workspace.asRelativePath(uri, false)) }))
-      .filter(({ uri, rel }) => {
-        if (!uri.fsPath || uri.scheme !== "file") return false;
-        const lower = rel.toLowerCase();
-        const dot = lower.lastIndexOf(".");
-        if (dot < 0 || !TEXT_EXTENSIONS.has(lower.slice(dot))) return false;
-        if (SKIP_FILE_RE.test(rel)) return false;
-        if (this.isExcluded(rel)) return false;
-        return true;
-      })
-      .slice(0, maxFiles);
+    const candidates: Array<{ uri: vscode.Uri; entry: FolderIndex; rel: string }> = [];
+    for (const uri of uris) {
+      if (!uri.fsPath || uri.scheme !== "file") continue;
+      const folder = vscode.workspace.getWorkspaceFolder(uri);
+      const entry = folder ? entryByUri.get(folder.uri.toString()) : undefined;
+      if (!entry) continue;
+      const rel = this.relativeTo(entry.folder, uri.fsPath);
+      if (!rel) continue;
+      const lower = rel.toLowerCase();
+      const dot = lower.lastIndexOf(".");
+      if (dot < 0 || !TEXT_EXTENSIONS.has(lower.slice(dot))) continue;
+      if (SKIP_FILE_RE.test(rel)) continue;
+      if (this.isExcluded(rel) || this.isExcluded(`${entry.folder.name}/${rel}`)) continue;
+      candidates.push({ uri, entry, rel });
+      if (candidates.length >= maxFiles) break;
+    }
     let cursor = 0;
     const workers = Array.from({ length: Math.min(8, candidates.length) }, async () => {
       for (;;) {
@@ -221,49 +242,160 @@ export class ProjectIndexService implements vscode.Disposable {
           if (bytes.subarray(0, 2000).includes(0)) continue;
           const text = Buffer.from(bytes).toString("utf8");
           if (!text || text.length > 2_000_000) continue;
-          const normalized = workspaceRelative(item.rel).replace(/^\.\//, "");
-          sources.set(normalized, text);
+          item.entry.sources.set(workspaceRelative(item.rel).replace(/^\.\//, ""), text);
         } catch {
           // File changed or disappeared while reading; skip until next rebuild.
         }
       }
     });
     await Promise.all(workers);
-    const files: IndexedSourceFile[] = [...sources.entries()].map(([path, text]) => ({ path, text }));
-    this.sources = sources;
-    this.index = buildProjectIndex(files);
+    for (const entry of entries) {
+      const files: IndexedSourceFile[] = [...entry.sources.entries()].map(([filePath, text]) => ({
+        path: filePath,
+        text,
+      }));
+      entry.index = buildProjectIndex(files);
+    }
+    this.folders = entries;
     this.log(
-      `Project index built: ${this.index.files.size} files in ${Date.now() - started}ms.`,
+      `Project index built: ${this.fileCount} files in ${Date.now() - started}ms.`,
     );
   }
 
-  search(query: string, limit = 20): ProjectSearchHit[] {
-    if (!this.enabled || !this.index) return [];
+  private resolveFolder(folderName?: string): FolderIndex | undefined {
+    const requested = folderName?.trim();
+    if (!requested) return undefined;
+    const wanted = requested.toLowerCase();
+    return this.folders.find(
+      (entry) =>
+        entry.folder.name === requested ||
+        entry.folder.name.toLowerCase() === wanted ||
+        entry.folder.uri.fsPath === requested ||
+        path.basename(entry.folder.uri.fsPath) === requested,
+    );
+  }
+
+  private activePathFor(entry: FolderIndex): string | undefined {
     const active = vscode.window.activeTextEditor?.document.uri;
-    const currentPath =
-      active?.scheme === "file" ? workspaceRelative(vscode.workspace.asRelativePath(active, false)) : undefined;
-    return searchProjectIndex(this.index, query, { limit, currentPath });
+    if (!active || active.scheme !== "file") return undefined;
+    const folder = vscode.workspace.getWorkspaceFolder(active);
+    if (!folder || folder.uri.toString() !== entry.folder.uri.toString()) return undefined;
+    return this.relativeTo(entry.folder, active.fsPath);
   }
 
-  mapText(): string {
-    if (!this.index) return "Project index is not ready yet.";
-    return projectMap(this.index, { maxChars: 2_000 });
+  search(query: string, limit = 20, workspaceFolder?: string): ProjectSearchHit[] {
+    if (!this.enabled) return [];
+    const indexed = this.folders.filter((entry) => entry.index);
+    if (indexed.length === 0) return [];
+    const requested = workspaceFolder?.trim();
+    if (requested) {
+      const entry = this.resolveFolder(requested);
+      if (!entry?.index) return [];
+      return searchProjectIndex(entry.index, query, {
+        limit,
+        currentPath: this.activePathFor(entry),
+      });
+    }
+    if (indexed.length === 1) {
+      const entry = indexed[0]!;
+      return searchProjectIndex(entry.index!, query, {
+        limit,
+        currentPath: this.activePathFor(entry),
+      });
+    }
+    const merged: ProjectSearchHit[] = [];
+    for (const entry of indexed) {
+      const hits = searchProjectIndex(entry.index!, query, {
+        limit,
+        currentPath: this.activePathFor(entry),
+      });
+      for (const hit of hits) {
+        merged.push({ ...hit, path: `${entry.folder.name}/${hit.path}` });
+      }
+    }
+    merged.sort((a, b) => b.score - a.score);
+    return merged.slice(0, limit);
   }
 
-  outline(path: string): string | undefined {
-    if (!this.index) return undefined;
-    return fileOutline(this.index, workspaceRelative(path));
+  mapText(workspaceFolder?: string): string {
+    const indexed = this.folders.filter((entry) => entry.index);
+    if (indexed.length === 0) return "Project index is not ready yet.";
+    const requested = workspaceFolder?.trim();
+    if (requested) {
+      const entry = this.resolveFolder(requested);
+      if (!entry) return `Workspace folder not found: ${requested}`;
+      if (!entry.index) return "Project index is not ready yet.";
+      return projectMap(entry.index, { maxChars: 2_000 });
+    }
+    if (indexed.length === 1) return projectMap(indexed[0]!.index!, { maxChars: 2_000 });
+    const budget = Math.max(500, Math.floor(2_000 / indexed.length));
+    return indexed
+      .map((entry) => `# ${entry.folder.name}\n${projectMap(entry.index!, { maxChars: budget })}`)
+      .join("\n\n");
+  }
+
+  outline(filePath: string, workspaceFolder?: string): string | undefined {
+    const indexed = this.folders.filter((entry) => entry.index);
+    if (indexed.length === 0) return undefined;
+    const normalized = workspaceRelative(filePath);
+    const requested = workspaceFolder?.trim();
+    if (requested) {
+      const entry = this.resolveFolder(requested);
+      if (!entry?.index) return undefined;
+      return fileOutline(entry.index, normalized.replace(/^\.?\/+/, ""));
+    }
+    if (indexed.length > 1) {
+      const slash = normalized.indexOf("/");
+      if (slash > 0) {
+        const entry = this.resolveFolder(normalized.slice(0, slash));
+        if (entry?.index) {
+          const outline = fileOutline(entry.index, normalized.slice(slash + 1));
+          if (outline) return outline;
+        }
+      }
+    }
+    for (const entry of indexed) {
+      const outline = fileOutline(entry.index!, normalized);
+      if (outline) return outline;
+    }
+    return undefined;
   }
 
   contextFor(query: string): string {
-    if (!this.enabled || !this.index || !query.trim()) return "";
+    if (!this.enabled || !query.trim()) return "";
     if (!vscode.workspace.getConfiguration("geminiWeb").get<boolean>("context.autoRetrieve", true)) {
       return "";
     }
+    const indexed = this.folders.filter((entry) => entry.index);
+    if (indexed.length === 0) return "";
     const maxChars = vscode.workspace
       .getConfiguration("geminiWeb")
       .get<number>("context.maxChars", 8_000);
-    return retrieveProjectContext(this.index, query, Math.max(1_000, Math.min(maxChars, 40_000)));
+    const budget = Math.max(1_000, Math.min(maxChars, 40_000));
+    if (indexed.length === 1) {
+      return retrieveProjectContext(indexed[0]!.index!, query, budget);
+    }
+    const perFolder = Math.max(1_000, Math.floor(budget / indexed.length));
+    return indexed
+      .map((entry) => {
+        const context = retrieveProjectContext(entry.index!, query, perFolder);
+        return context.trim() ? `# ${entry.folder.name}\n${context}` : "";
+      })
+      .filter(Boolean)
+      .join("\n\n");
+  }
+
+  private resolveHitUri(hitPath: string): vscode.Uri | undefined {
+    const entries = this.folders;
+    if (entries.length === 0) return undefined;
+    if (entries.length > 1) {
+      const slash = hitPath.indexOf("/");
+      if (slash > 0) {
+        const entry = this.resolveFolder(hitPath.slice(0, slash));
+        if (entry) return vscode.Uri.joinPath(entry.folder.uri, hitPath.slice(slash + 1));
+      }
+    }
+    return vscode.Uri.joinPath(entries[0]!.folder.uri, hitPath);
   }
 
   async searchQuickPick(): Promise<void> {
@@ -287,7 +419,7 @@ export class ProjectIndexService implements vscode.Disposable {
         hit,
       }));
       if (hits.length === 0) {
-        picks.items = [{ label: "No matches", description: this.index ? "" : "Index is still building" }];
+        picks.items = [{ label: "No matches", description: this.folders.length === 0 ? "Index is still building" : "" }];
       }
     };
     picks.onDidChangeValue(update);
@@ -295,9 +427,8 @@ export class ProjectIndexService implements vscode.Disposable {
       const picked = picks.selectedItems[0];
       picks.hide();
       if (!picked?.hit) return;
-      const root = vscode.workspace.workspaceFolders?.[0]?.uri;
-      if (!root) return;
-      const uri = vscode.Uri.joinPath(root, picked.hit.path);
+      const uri = this.resolveHitUri(picked.hit.path);
+      if (!uri) return;
       void vscode.window
         .showTextDocument(uri, { preview: true })
         .then((editor) => {
@@ -310,7 +441,7 @@ export class ProjectIndexService implements vscode.Disposable {
   }
 
   async showProjectMap(): Promise<void> {
-    if (!this.index) await this.rebuild();
+    if (this.folders.length === 0) await this.rebuild();
     const doc = await vscode.workspace.openTextDocument({
       language: "markdown",
       content: `# Gemini Web project map\n\n\`\`\`\n${this.mapText()}\n\`\`\`\n`,

@@ -11,6 +11,7 @@ import {
   RELAY_PROTOCOL_VERSION,
   SERVER_PORTS,
   type HealthResponse,
+  type Citation,
   type RelayChunkBody,
   type RelayDoneBody,
   type RelayJobRequest,
@@ -23,6 +24,7 @@ import type { SessionStore } from "./store.js";
 export interface RelayChunk {
   text?: string;
   thoughts?: string;
+  citations?: Citation[];
 }
 
 interface RelayJob {
@@ -39,6 +41,7 @@ interface RelayJob {
   cancelled: boolean;
   error?: string;
   errorCode?: number;
+  citations: Citation[];
   watchdog?: NodeJS.Timeout;
   hasOutput: boolean;
   firstOutputAt?: number;
@@ -49,7 +52,7 @@ interface RelayJob {
 }
 
 const MAX_BODY_BYTES = 256 * 1024;
-const SERVER_VERSION = "0.10.6";
+const SERVER_VERSION = "0.11.0";
 /** A browser that polls at least this often counts as connected. */
 const RELAY_FRESH_MS = 45_000;
 const PICKUP_TIMEOUT_MS = 45_000;
@@ -219,6 +222,7 @@ export class LocalServer {
       done: false,
       cancelled: false,
       hasOutput: false,
+      citations: [],
       lastActivityAt: now,
       chunkCount: 0,
       textChars: 0,
@@ -250,6 +254,9 @@ export class LocalServer {
                 throw job.errorCode
                   ? new GeminiWebError(job.error, { code: job.errorCode })
                   : new Error(job.error);
+              }
+              if (job.citations.length > 0) {
+                yield { citations: job.citations };
               }
               return;
             }
@@ -565,6 +572,26 @@ export class LocalServer {
       job.lastActivityAt = Date.now();
       this.scheduleWatchdog(job);
     }
+    if (Array.isArray(body.citations) && body.citations.length > 0) {
+      const byId = new Map(job.citations.map((citation) => [citation.id, citation]));
+      for (const citation of body.citations) {
+        if (
+          citation &&
+          typeof citation.id === "number" &&
+          typeof citation.url === "string" &&
+          citation.url
+        ) {
+          byId.set(citation.id, {
+            id: citation.id,
+            url: citation.url,
+            ...(typeof citation.title === "string" && citation.title
+              ? { title: citation.title }
+              : {}),
+          });
+        }
+      }
+      job.citations = [...byId.values()].sort((a, b) => a.id - b.id);
+    }
     this.sendJson(res, 200, { ok: true });
   }
 
@@ -590,6 +617,20 @@ export class LocalServer {
       if (body.error) {
         job.error = body.error;
         if (body.code) job.errorCode = body.code;
+      }
+      if (Array.isArray(body.citations) && body.citations.length > 0) {
+        const byId = new Map(job.citations.map((citation) => [citation.id, citation]));
+        for (const citation of body.citations) {
+          if (
+            citation &&
+            typeof citation.id === "number" &&
+            typeof citation.url === "string" &&
+            citation.url
+          ) {
+            byId.set(citation.id, citation);
+          }
+        }
+        job.citations = [...byId.values()].sort((a, b) => a.id - b.id);
       }
       this.finishJob(job);
     }

@@ -5,6 +5,9 @@ import * as vscode from "vscode";
 import {
   API_MODELS,
   buildConcisenessInstruction,
+  buildMarkdownInstruction,
+  MARKDOWN_REMINDER,
+  RunawayRepetitionGuard,
   buildEnvironmentBlock,
   buildLanguageInstruction,
   buildToolCatalog,
@@ -31,6 +34,8 @@ import {
   toolFreeProblem,
   WEB_MODELS,
   type ChatMessageLike,
+  type Citation,
+  type FencedCallConfig,
   type SessionCookies,
   type ResponseLanguage,
   type ToolCatalog,
@@ -343,6 +348,7 @@ export class GeminiChatProvider
       env,
       buildLanguageInstruction(language, vscode.env.language),
       buildConcisenessInstruction(),
+      buildMarkdownInstruction(),
       skills,
     ];
     const lastUser = skipProject
@@ -470,9 +476,13 @@ export class GeminiChatProvider
       : chatMessages;
     const toolsRequired =
       options.toolMode === vscode.LanguageModelChatToolMode.Required;
+    const markdownReminder = MARKDOWN_REMINDER;
+    const composeReminder = (protocolReminder: string): string =>
+      [markdownReminder, protocolReminder].filter(Boolean).join("\n");
     const toolContext: TurnToolContext = {
       instructions: buildToolProtocolInstructions(catalog),
-      reminder: buildToolProtocolReminder(catalog, toolsRequired),
+      reminder: composeReminder(buildToolProtocolReminder(catalog, toolsRequired)),
+      fenced: catalog.fenced,
       shrink: (level: number) => {
         const limits =
           level <= 1
@@ -480,7 +490,8 @@ export class GeminiChatProvider
             : { maxSchemaChars: 200, maxDescriptionChars: 80 };
         return {
           instructions: buildToolProtocolInstructions(catalog, limits),
-          reminder: buildToolProtocolReminder(catalog, toolsRequired),
+          reminder: composeReminder(buildToolProtocolReminder(catalog, toolsRequired)),
+          fenced: catalog.fenced,
         };
       },
     };
@@ -525,6 +536,16 @@ export class GeminiChatProvider
     let forceNote = "";
 
     let outcome: TurnOutcome | undefined;
+    let repetitionStopped = false;
+    const repetitionNotice =
+      "⚠️ Gemini Web stopped this reply: the model started repeating the same text in a loop.";
+    const noticeForRepetition = (): void => {
+      closeThinking();
+      pendingText += (pendingText ? "\n\n" : "") + repetitionNotice;
+      textChars += repetitionNotice.length;
+      flushText();
+      this.log("Stopped runaway repetition loop from Gemini.");
+    };
     try {
       // One forced retry when the model only announced a plan / gave up /
       // claimed fake work, or when its tool block was cut off. The first
@@ -537,6 +558,9 @@ export class GeminiChatProvider
         toolCallEmitted = false;
         finalProblem = null;
         finalIncomplete = null;
+        repetitionStopped = false;
+        const textRepetitionGuard = new RunawayRepetitionGuard();
+        const thoughtRepetitionGuard = new RunawayRepetitionGuard();
 
         const attemptDecoder = new ToolCallDecoder(
           catalog.callable,
@@ -570,8 +594,22 @@ export class GeminiChatProvider
           catalog.fenced,
         );
         const callbacks = {
-          onText: (delta: string) => attemptDecoder.push(delta),
+          onText: (delta: string) => {
+            if (repetitionStopped) return;
+            if (textRepetitionGuard.push(delta)) {
+              repetitionStopped = true;
+              turnAbort.abort();
+              return;
+            }
+            attemptDecoder.push(delta);
+          },
           onThoughts: (delta: string) => {
+            if (repetitionStopped) return;
+            if (thoughtRepetitionGuard.push(delta)) {
+              repetitionStopped = true;
+              turnAbort.abort();
+              return;
+            }
             thoughtsChars += delta.length;
             if (ThinkingPart) {
               thinkingOpen = true;
@@ -598,6 +636,18 @@ export class GeminiChatProvider
           },
         );
         attemptDecoder.finish();
+        if (repetitionStopped) {
+          noticeForRepetition();
+          if (catalog.callable.has("task_complete")) {
+            toolCallEmitted = true;
+            progress.report(
+              new vscode.LanguageModelToolCallPart(randomUUID(), "task_complete", {
+                summary: "Stopped after Gemini started repeating itself",
+              }),
+            );
+          }
+          return;
+        }
         if (toolCallEmitted) break;
         const incomplete = attemptDecoder.incompleteCall ?? attemptDecoder.malformedCall;
         if (incomplete) {
@@ -693,6 +743,17 @@ export class GeminiChatProvider
         flushText();
         return;
       }
+      if (repetitionStopped) {
+        noticeForRepetition();
+        if (catalog.callable.has("task_complete")) {
+          progress.report(
+            new vscode.LanguageModelToolCallPart(randomUUID(), "task_complete", {
+              summary: "Stopped after Gemini started repeating itself",
+            }),
+          );
+        }
+        return;
+      }
       const message = error instanceof Error ? error.message : String(error);
       this.markModelUnavailable(model.id, error);
       this.log(`Chat request failed (model=${model.id}): ${message}`);
@@ -783,6 +844,7 @@ export interface TurnOutcome {
 export interface TurnCallbacks {
   onText: (delta: string) => void;
   onThoughts: (delta: string) => void;
+  onCitations?: (citations: Citation[]) => void;
   onLog?: (message: string) => void;
   signal: AbortSignal;
 }
@@ -790,10 +852,16 @@ export interface TurnCallbacks {
 export interface TurnToolContext {
   instructions: string;
   reminder: string;
+  /** Fenced call specs for rendering prior tool calls the way the model writes them. */
+  fenced?: FencedCallConfig;
   /** Extra note appended on a forced retry (give-up/progress/incomplete call). */
   forceNote?: string;
   /** Compact the tool protocol further when a prompt is rejected as too large. */
-  shrink?: (level: number) => { instructions: string; reminder: string };
+  shrink?: (level: number) => {
+    instructions: string;
+    reminder: string;
+    fenced?: FencedCallConfig;
+  };
 }
 
 export interface TurnRunOptions {
@@ -819,12 +887,14 @@ export async function runGeminiTurn(
   const withToolContext = (
     context: TurnToolContext | undefined,
   ): ChatMessageLike[] => {
-    if (!context?.instructions) return [...baseMessages];
-    const reminder = [context.reminder, context.forceNote]
+    const reminder = [context?.reminder, context?.forceNote]
       .filter((value): value is string => Boolean(value && value.trim()))
       .join("\n\n");
+    if (!context?.instructions && !reminder) return [...baseMessages];
     return [
-      { role: "system", text: context.instructions },
+      ...(context?.instructions
+        ? [{ role: "system" as const, text: context.instructions }]
+        : []),
       ...baseMessages,
       ...(reminder
         ? [{ role: "user" as const, text: reminder, synthetic: true }]
@@ -883,7 +953,9 @@ export async function runGeminiTurn(
   let sizeRetryUsed = false;
   let transientRetries = 0;
   for (;;) {
-    const prompt = flattenTranscript(withToolContext(context), cap);
+    const prompt = flattenTranscript(withToolContext(context), cap, {
+      fenced: context?.fenced,
+    });
     callbacks.onLog?.(
       `dispatch: transport=${usedTransport} model=${webModel.id} prompt=${prompt.length} chars` +
         ` system=${context?.instructions.length ?? 0}` +
@@ -899,6 +971,7 @@ export async function runGeminiTurn(
         emitted = true;
         callbacks.onThoughts(delta);
       },
+      onCitations: callbacks.onCitations,
       onLog: callbacks.onLog,
       signal: callbacks.signal,
     };
@@ -910,6 +983,7 @@ export async function runGeminiTurn(
           hl,
           signal: callbacks.signal,
         })) {
+          if (chunk.citations?.length) attemptCallbacks.onCitations?.(chunk.citations);
           if (chunk.thoughts) attemptCallbacks.onThoughts(chunk.thoughts);
           if (chunk.text) attemptCallbacks.onText(chunk.text);
         }
@@ -951,9 +1025,15 @@ export async function runGeminiTurn(
         const shrunk = toolContext?.shrink?.(1);
         const shortContext =
           shrunk && toolContext
-            ? { ...shrunk, ...(toolContext.forceNote ? { forceNote: toolContext.forceNote } : {}) }
+            ? {
+                ...toolContext,
+                ...shrunk,
+                ...(toolContext.forceNote ? { forceNote: toolContext.forceNote } : {}),
+              }
             : toolContext;
-        const shorterPrompt = flattenTranscript(withToolContext(shortContext), shortCap);
+        const shorterPrompt = flattenTranscript(withToolContext(shortContext), shortCap, {
+          fenced: shortContext?.fenced,
+        });
         if (shorterPrompt.length >= prompt.length) throw error;
         callbacks.onLog?.(
           `Gemini error 1173 at ${prompt.length} chars; retrying once with ${shorterPrompt.length} chars (cap ${shortCap})`,
@@ -1014,7 +1094,7 @@ export async function completeGeminiText(
   deps: { store: SessionStore; server: LocalServer; log: (message: string) => void },
   prompt: string,
   options: FeatureCompletionOptions = {},
-): Promise<{ text: string; thoughts: string; modelId: string }> {
+): Promise<{ text: string; thoughts: string; modelId: string; citations: Citation[] }> {
   const modelId = options.modelId ?? (await resolveFeatureModelId(deps.store, options.configKey ?? "editor.model"));
   const messages: ChatMessageLike[] = [];
   if (options.system?.trim()) messages.push({ role: "system", text: options.system.trim() });
@@ -1027,6 +1107,7 @@ export async function completeGeminiText(
   }
   let text = "";
   let thoughts = "";
+  const citationMap = new Map<number, Citation>();
   try {
     await runGeminiTurn(
       { store: deps.store, server: deps.server },
@@ -1041,6 +1122,9 @@ export async function completeGeminiText(
           thoughts += delta;
           options.onThoughts?.(delta);
         },
+        onCitations: (citations) => {
+          for (const citation of citations) citationMap.set(citation.id, citation);
+        },
         onLog: (message) => {
           if (isDebug()) deps.log(message);
         },
@@ -1051,5 +1135,10 @@ export async function completeGeminiText(
   } finally {
     options.signal?.removeEventListener("abort", onAbort);
   }
-  return { text, thoughts, modelId };
+  return {
+    text,
+    thoughts,
+    modelId,
+    citations: [...citationMap.values()].sort((a, b) => a.id - b.id),
+  };
 }

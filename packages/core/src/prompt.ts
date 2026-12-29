@@ -7,6 +7,7 @@
 // structured payload for the official API-key transport.
 
 import { normalizeFileLinks } from "./paths.js";
+import { renderCallFor, type FencedCallConfig } from "./tools.js";
 
 export type ChatRole = "system" | "user" | "assistant";
 
@@ -19,6 +20,13 @@ export interface ChatMessageLike {
   toolResults?: readonly { name: string; text: string }[];
   /** Framework-added reminder/note, rendered near the end without becoming the request. */
   synthetic?: boolean;
+}
+
+export interface TranscriptRenderOptions {
+  /** Fenced call specs from the active tool catalog, for rendering calls back as blocks. */
+  fenced?: FencedCallConfig;
+  /** Extra markdown reminder placed after the transcript. */
+  reminder?: string;
 }
 
 export interface TranscriptLimits {
@@ -108,7 +116,15 @@ function toolCallJson(input: unknown): string {
 function toolCallLine(
   call: { name: string; input: unknown },
   maxChars: number,
+  fenced?: FencedCallConfig,
 ): string {
+  if (fenced) {
+    const rendered = renderCallFor({ fenced }, call.name, call.input);
+    if (rendered) {
+      const clipped = trimForContext(rendered, maxChars);
+      return `Tool call: ${clipped}`;
+    }
+  }
   const json = trimForContext(toolCallJson(call.input), maxChars);
   return `Tool call: \`\`\`${call.name}\n${json}\n\`\`\``;
 }
@@ -123,13 +139,19 @@ function messageHasContent(message: ChatMessageLike): boolean {
   );
 }
 
-function renderTurnText(message: ChatMessageLike): string {
+function renderTurnText(
+  message: ChatMessageLike,
+  fenced?: FencedCallConfig,
+  maxToolCallChars = 4_000,
+): string {
   const sections: string[] = [];
   // User messages from VS Code/agent hosts can carry file attachments as
   // Markdown links to file:// URIs; send plain decoded paths instead.
   const text = message.role === "user" ? normalizeFileLinks(message.text) : message.text;
   if (text.trim()) sections.push(text.trim());
-  for (const call of message.toolCalls ?? []) sections.push(toolCallLine(call, 4_000));
+  for (const call of message.toolCalls ?? []) {
+    sections.push(toolCallLine(call, maxToolCallChars, fenced));
+  }
   for (const result of message.toolResults ?? []) sections.push(toolResultBlock(result));
   return sections.join("\n\n");
 }
@@ -201,6 +223,7 @@ function renderTranscript(
   limits: TranscriptLimits,
   bodyBudget: number,
   reminder: string,
+  fenced?: FencedCallConfig,
 ): string {
   const pinned = findLastIndex(
     messages,
@@ -218,7 +241,7 @@ function renderTranscript(
     const text = message.role === "user" ? normalizeFileLinks(message.text) : message.text;
     if (text.trim()) sections.push(text.trim());
     for (const call of message.toolCalls ?? []) {
-      sections.push(toolCallLine(call, limits.maxToolCallInputChars));
+      sections.push(toolCallLine(call, limits.maxToolCallInputChars, fenced));
     }
     for (const result of message.toolResults ?? []) {
       const budget = budgets[resultIndex]!;
@@ -310,22 +333,27 @@ function selectWithinBudget(
 export function flattenTranscript(
   messages: readonly ChatMessageLike[],
   maxChars = TRANSCRIPT_LIMITS.maxContextChars,
+  options: TranscriptRenderOptions = {},
 ): string {
   const system = messages
     .filter((m) => m.role === "system" && m.text.trim())
     .map((m) => m.text.trim())
     .join("\n\n");
   const systemBlock = system ? `System instructions:\n${system}\n\n` : "";
-  const reminder = messages
-    .filter((m) => m.synthetic && m.text.trim())
-    .map((m) => m.text.trim())
+  const reminder = [
+    ...messages
+      .filter((m) => m.synthetic && m.text.trim())
+      .map((m) => m.text.trim()),
+    options.reminder?.trim() ?? "",
+  ]
+    .filter(Boolean)
     .join("\n\n");
   const turns = messages.filter(
     (m) => m.role !== "system" && !m.synthetic && messageHasContent(m),
   );
 
   if (turns.length <= 1) {
-    let body = turns[0] ? renderTurnText(turns[0]) : "";
+    let body = turns[0] ? renderTurnText(turns[0], options.fenced) : "";
     if (reminder) body = body ? `${body}\n\n${reminder}` : reminder;
     return clampPrompt(systemBlock, body, maxChars);
   }
@@ -336,7 +364,13 @@ export function flattenTranscript(
     ? Math.min(systemBlock.length, Math.floor(maxChars / 2))
     : 0;
   const bodyBudget = Math.max(240, maxChars - systemReserve - EARLIER_TURNS_OMITTED.length - 4);
-  const body = renderTranscript(turns, limitsFor(maxChars), bodyBudget, reminder);
+  const body = renderTranscript(
+    turns,
+    limitsFor(maxChars),
+    bodyBudget,
+    reminder,
+    options.fenced,
+  );
   return clampPrompt(systemBlock, body, maxChars);
 }
 
@@ -369,7 +403,10 @@ export interface ApiContents {
 }
 
 /** Build contents for the official generativelanguage API from chat messages. */
-export function toApiContents(messages: readonly ChatMessageLike[]): ApiContents {
+export function toApiContents(
+  messages: readonly ChatMessageLike[],
+  options: { fenced?: FencedCallConfig } = {},
+): ApiContents {
   const systemText = messages
     .filter((m) => m.role === "system" && m.text.trim())
     .map((m) => m.text.trim())
@@ -378,7 +415,7 @@ export function toApiContents(messages: readonly ChatMessageLike[]): ApiContents
   for (const message of messages) {
     if (message.role === "system" || !messageHasContent(message)) continue;
     const role = message.role === "assistant" ? "model" : "user";
-    const text = renderTurnText(message);
+    const text = renderTurnText(message, options.fenced);
     const last = contents[contents.length - 1];
     if (last && last.role === role) {
       last.parts.push({ text });

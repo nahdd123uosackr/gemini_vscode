@@ -195,12 +195,25 @@ export async function commitSelectedFiles(
   root: string,
   message: string,
   files?: readonly string[],
+  options: { stageAll?: boolean } = {},
 ): Promise<{ hash: string; committed: string[] }> {
   const trimmed = message.trim();
   if (!trimmed) throw new Error("Commit message is empty.");
   const status = await getGitStatus(root);
   let selected: string[];
-  if (files && files.length > 0) {
+  if (options.stageAll) {
+    const addAll = await runGit(root, ["add", "-A"]);
+    if (addAll.code !== 0) {
+      throw new Error(`git add failed: ${addAll.stderr.trim() || addAll.stdout.trim()}`);
+    }
+    const after = await getGitStatus(root);
+    selected = [
+      ...new Set([
+        ...after.staged.map((file) => file.path),
+        ...after.changed.map((file) => file.path),
+      ]),
+    ];
+  } else if (files && files.length > 0) {
     selected = files.map((file) => {
       const resolved = path.resolve(root, file);
       const rel = path.relative(root, resolved).replace(/\\/g, "/");
@@ -214,11 +227,16 @@ export async function commitSelectedFiles(
   }
   selected = [...new Set(selected)];
   if (selected.length === 0) throw new Error("There are no changes to commit.");
-  const add = await runGit(root, ["add", "-A", "--", ...selected]);
-  if (add.code !== 0) {
-    throw new Error(`git add failed: ${add.stderr.trim() || add.stdout.trim()}`);
+  if (!options.stageAll) {
+    const add = await runGit(root, ["add", "-A", "--", ...selected]);
+    if (add.code !== 0) {
+      throw new Error(`git add failed: ${add.stderr.trim() || add.stdout.trim()}`);
+    }
   }
-  const commit = await runGit(root, ["commit", "-m", trimmed, "--", ...selected], {
+  const commitArgs = options.stageAll
+    ? ["commit", "-m", trimmed]
+    : ["commit", "-m", trimmed, "--", ...selected];
+  const commit = await runGit(root, commitArgs, {
     timeoutMs: 120_000,
     maxBuffer: 8 * 1024 * 1024,
   });

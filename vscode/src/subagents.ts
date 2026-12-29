@@ -93,6 +93,7 @@ async function runOne(
     tools: vscode.LanguageModelChatTool[];
     serialise: <T>(fn: () => Promise<T>) => Promise<T>;
     parentToken: vscode.CancellationToken;
+    toolInvocationToken: vscode.ChatParticipantToolToken | undefined;
   },
 ): Promise<SubagentResult> {
   const label = (task.label?.trim() || task.task.replace(/\s+/g, " ").slice(0, 60)).slice(0, 80);
@@ -113,6 +114,7 @@ async function runOne(
         [
           "You are a focused sub-agent working in the user's workspace.",
           "Work only on the task below, use the available workspace tools when needed, and finish with a concise summary of what you found or changed.",
+          "File edits go to the user's Keep/Undo review; commands and commits ask the user to confirm. Report anything left for review.",
           "Do not ask the user questions; make reasonable decisions and report anything left for review.",
           "",
           "Task:",
@@ -158,7 +160,10 @@ async function runOne(
           deps.log(`Sub-agent ${label}: tool ${call.name}`);
           const result = await vscode.lm.invokeTool(
             call.name,
-            { input: call.input as object, toolInvocationToken: undefined },
+            {
+              input: call.input as object,
+              toolInvocationToken: options.toolInvocationToken,
+            },
             cts.token,
           );
           return toolResultToText(result);
@@ -222,6 +227,7 @@ export async function runSubagents(
   tasks: readonly SubagentTask[],
   deps: SubagentDeps,
   parentToken: vscode.CancellationToken,
+  toolInvocationToken?: vscode.ChatParticipantToolToken,
 ): Promise<SubagentResult[]> {
   if (tasks.length === 0) return [];
   const config = vscode.workspace.getConfiguration("geminiWeb");
@@ -250,6 +256,7 @@ export async function runSubagents(
         tools,
         serialise,
         parentToken,
+        toolInvocationToken,
       });
       deps.log(`Sub-agent finished: ${results[index]!.label} (${results[index]!.steps} step(s))`);
     }

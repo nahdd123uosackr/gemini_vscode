@@ -6,12 +6,20 @@
 // candidate's text/thoughts are cumulative snapshots, not deltas, so callers
 // diff consecutive snapshots (see `deltaFromSnapshot`).
 
+export interface Citation {
+  id: number;
+  title?: string;
+  url: string;
+}
+
 export interface CandidateSnapshot {
   rcid: string;
   text: string;
   thoughts: string;
   /** candidate[8][0] === 2 marks the completed turn. */
   completed: boolean;
+  /** Web sources behind `[cite: N]` markers, from candidate[12] field 43. */
+  citations: Citation[];
 }
 
 export interface StreamEvent {
@@ -115,6 +123,62 @@ export class FrameParser {
   }
 }
 
+/**
+ * Read a JSPB field from its positional slot or from the sparse bundle kept
+ * in the container's final dict slot (1-based keys, e.g. field 43 -> "44").
+ */
+export function getField(container: unknown, index: number): unknown {
+  if (!Array.isArray(container) || container.length === 0) return undefined;
+  let value: unknown = index >= 0 && index < container.length ? container[index] : undefined;
+  const empty =
+    value === null ||
+    value === undefined ||
+    (Array.isArray(value) && value.length === 0) ||
+    (typeof value === "object" && !Array.isArray(value));
+  if (empty) {
+    const last = container[container.length - 1];
+    if (last && typeof last === "object" && !Array.isArray(last)) {
+      value = (last as Record<string, unknown>)[String(index + 1)];
+    }
+  }
+  return value === null ? undefined : value;
+}
+
+const CITE_MARKER_RE = /\[cite:\s*([\d,\s]+)\]/;
+const CITE_NUMBER_RE = /\d+/g;
+
+function citationNumbers(marker: string): string[] {
+  const bracket = CITE_MARKER_RE.exec(marker);
+  const source = bracket ? bracket[1]! : marker;
+  return source.match(CITE_NUMBER_RE) ?? [];
+}
+
+/** Resolve `[cite: N]` marker groups to deduplicated sources sorted by number. */
+export function extractCitations(groups: unknown): Citation[] {
+  if (!Array.isArray(groups)) return [];
+  const resolved = new Map<number, Citation>();
+  for (const group of groups) {
+    const marker = getPath(group, [0, 0]);
+    const entries = getPath(group, [1]);
+    if (typeof marker !== "string" || !Array.isArray(entries)) continue;
+    const numbers = citationNumbers(marker);
+    for (let i = 0; i < numbers.length && i < entries.length; i += 1) {
+      const id = Number(numbers[i]);
+      if (!Number.isFinite(id) || resolved.has(id)) continue;
+      const entry = entries[i];
+      const url = getPath(entry, [3, 0, 1]);
+      if (typeof url !== "string" || !url) continue;
+      const title = getPath(entry, [3, 0, 2]);
+      resolved.set(id, {
+        id,
+        url,
+        ...(typeof title === "string" && title ? { title } : {}),
+      });
+    }
+  }
+  return [...resolved.values()].sort((a, b) => a.id - b.id);
+}
+
 function parseCandidate(candidate: unknown): CandidateSnapshot | undefined {
   const rcid = asString(getPath(candidate, [0]));
   if (!rcid) return undefined;
@@ -122,11 +186,13 @@ function parseCandidate(candidate: unknown): CandidateSnapshot | undefined {
   if (CARD_CONTENT_RE.test(text)) {
     text = asString(getPath(candidate, [22, 0])) || text;
   }
+  const richContent = getPath(candidate, [12]);
   return {
     rcid,
     text: cleanText(text),
     thoughts: cleanText(asString(getPath(candidate, [37, 0, 0]))),
     completed: getPath(candidate, [8, 0]) === 2,
+    citations: extractCitations(getField(richContent, 43)),
   };
 }
 

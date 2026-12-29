@@ -48,10 +48,24 @@ import {
   normalizeFileLinks,
   repairToolCallPaths,
   ToolCallDecoder,
+  renderCallFor,
+  fenceFor,
+  getField,
+  extractCitations,
+  normalizeEditItem,
+  normalizeApplyEditsInput,
+  MAX_APPLY_EDIT_ITEMS,
+  normalizeSeverityFilter,
+  matchesSeverity,
+  formatDiagnostics,
+  MAX_DIAGNOSTIC_ENTRIES,
   streamGeminiWeb,
   buildEnvironmentBlock,
   buildLanguageInstruction,
   buildConcisenessInstruction,
+  buildMarkdownInstruction,
+  MARKDOWN_REMINDER,
+  RunawayRepetitionGuard,
   renderSkillsPrompt,
   stripMarkdownFence,
   cleanCompletionText,
@@ -1364,4 +1378,289 @@ test("project index extracts symbols, imports, terms and searches with BM25", ()
   assert.ok(context.includes("Project map"));
   assert.ok(context.includes("src/store.ts"));
   assert.ok(context.length <= 3000);
+});
+
+
+test("markdown instruction and final reminder stay compact", () => {
+  const instruction = buildMarkdownInstruction();
+  assert.ok(instruction.includes("Markdown"));
+  assert.ok(instruction.includes("```"));
+  assert.ok(instruction.length < 170, `markdown instruction too long: ${instruction.length}`);
+  assert.ok(MARKDOWN_REMINDER.includes("Reminder"));
+  assert.ok(MARKDOWN_REMINDER.includes("Markdown"));
+  assert.ok(MARKDOWN_REMINDER.length < 100);
+});
+
+test("RunawayRepetitionGuard detects periodic loops and ignores normal prose", () => {
+  const guard = new RunawayRepetitionGuard();
+  for (const chunk of ["The quick brown fox ", "jumps over the lazy dog. ", "Again and again, ", "but never exactly the same. "]) {
+    assert.equal(guard.push(chunk), false);
+  }
+  const loop = new RunawayRepetitionGuard();
+  assert.equal(loop.push("abc".repeat(50)), false); // under the 400-char window
+  assert.equal(loop.push("abc".repeat(100)), true);
+  loop.reset();
+  assert.equal(loop.push("abc".repeat(50)), false);
+  const zero = new RunawayRepetitionGuard();
+  assert.equal(zero.push("x".repeat(420)), true);
+});
+
+test("tool protocol adds conditional edit/read/diagnostics rules", () => {
+  const editCatalog = buildToolCatalog([
+    {
+      name: "read_file",
+      description: "Read a file",
+      inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+    },
+    {
+      name: "apply_edits",
+      description: "Edit files",
+      inputSchema: { type: "object", properties: { path: { type: "string" } } },
+    },
+    {
+      name: "get_diagnostics",
+      description: "Get problems",
+      inputSchema: { type: "object" },
+    },
+  ]);
+  const instructions = buildToolProtocolInstructions(editCatalog);
+  assert.ok(instructions.includes("Look at a file before changing it"));
+  assert.ok(instructions.includes("write it in parts"));
+  assert.ok(instructions.includes("(````)"));
+  assert.ok(instructions.includes("diagnostics tool"));
+  assert.ok(instructions.includes("don't add an option I'd have to turn on"));
+  const readOnly = buildToolProtocolInstructions(
+    buildToolCatalog([
+      { name: "read_file", description: "Read a file", inputSchema: { type: "object" } },
+    ]),
+  );
+  assert.ok(!readOnly.includes("write it in parts"));
+  assert.ok(!readOnly.includes("diagnostics tool"));
+  assert.ok(!readOnly.includes("Look at a file before changing it"));
+});
+
+test("renderCallFor mirrors the fenced call style for each spec shape", () => {
+  const fenced = {
+    shell: { name: "run_command", commandParam: "command", defaults: {}, describedBy: [] },
+    specs: new Map([
+      ["read_file", { name: "read_file", types: { path: "string" }, header: ["path"] }],
+      [
+        "write_file",
+        { name: "write_file", types: { path: "string", content: "string" }, header: ["path"], body: "content" },
+      ],
+      [
+        "apply_edits",
+        {
+          name: "apply_edits",
+          types: { path: "string", oldText: "string", newText: "string" },
+          header: ["path"],
+          editPair: { search: "oldText", replace: "newText" },
+        },
+      ],
+    ]),
+  };
+  assert.equal(
+    renderCallFor({ fenced }, "read_file", { path: "src/index.ts" }),
+    "```read_file\npath: src/index.ts\n```",
+  );
+  assert.equal(
+    renderCallFor({ fenced }, "run_command", { command: "echo hi" }),
+    "```bash\necho hi\n```",
+  );
+  assert.equal(
+    renderCallFor({ fenced }, "write_file", { path: "a.txt", content: "hello" }),
+    "```write_file\npath: a.txt\n\nhello\n```",
+  );
+  assert.equal(
+    renderCallFor({ fenced }, "apply_edits", { path: "a.ts", oldText: "a", newText: "b" }),
+    "```apply_edits\npath: a.ts\n<<<<<<< SEARCH\na\n=======\nb\n>>>>>>> REPLACE\n```",
+  );
+  const tricky = renderCallFor({ fenced }, "run_command", { command: "printf '```'" });
+  assert.ok(tricky.startsWith("````bash"));
+  assert.equal(fenceFor("no backticks"), "```");
+  assert.equal(fenceFor("```"), "````");
+  assert.equal(fenceFor("````x"), "`````");
+  assert.equal(renderCallFor({ fenced }, "unknown_tool", { a: 1 }), undefined);
+  assert.equal(renderCallFor({ fenced }, "read_file", []), undefined);
+});
+
+test("flattenTranscript renders fenced calls and appends the final reminder", () => {
+  const catalog = buildToolCatalog([
+    {
+      name: "read_file",
+      description: "Read a file",
+      inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+    },
+  ]);
+  const out = flattenTranscript(
+    [
+      { role: "user", text: "summarize src/index.ts" },
+      { role: "assistant", text: "", toolCalls: [{ name: "read_file", input: { path: "src/index.ts" } }] },
+      { role: "user", text: "", toolResults: [{ name: "read_file", text: "export const x = 1;" }] },
+      { role: "user", text: "now explain", synthetic: true },
+    ],
+    120_000,
+    { fenced: catalog.fenced, reminder: MARKDOWN_REMINDER },
+  );
+  assert.ok(out.includes("```read_file\npath: src/index.ts\n```"));
+  assert.ok(!out.includes('"path":"src/index.ts"'));
+  assert.ok(out.includes(MARKDOWN_REMINDER));
+  assert.ok(out.indexOf(MARKDOWN_REMINDER) > out.indexOf("now explain"));
+  assert.ok(out.endsWith("Assistant:"));
+});
+
+test("normalizeApplyEditsInput accepts synonyms, operation styles and partial errors", () => {
+  const result = normalizeApplyEditsInput({
+    path: "src/a.ts",
+    edits: [
+      { oldText: "a", newText: "b" },
+      { path: "src/b.ts", search: "x", replace: "y" },
+      { operation: "create", path: "src/new.ts", content: "hello" },
+      { operation: "delete", path: "src/old.ts" },
+      { path: "src/bad.ts", search: "", replace: "y" },
+    ],
+    operations: [{ operation: "modify", path: "src/c.ts", find: "1", replacement: "2" }],
+    writes: [{ path: "src/w.ts", newText: "w" }],
+    deletes: ["src/d.ts"],
+  });
+  assert.equal(result.errors.length, 1);
+  assert.ok(result.errors[0].includes("src/bad.ts"));
+  assert.ok(result.errors[0].includes("search/oldText is empty"));
+  assert.equal(result.items.length, 7);
+  assert.deepEqual(result.items[0], { path: "src/a.ts", operation: "replace", search: "a", replace: "b" });
+  assert.deepEqual(result.items[2], { path: "src/new.ts", operation: "create", content: "hello" });
+  assert.deepEqual(result.items[3], { path: "src/old.ts", operation: "delete" });
+  assert.deepEqual(result.items[4], { path: "src/c.ts", operation: "replace", search: "1", replace: "2" });
+  assert.deepEqual(result.items[5], { path: "src/w.ts", operation: "create", content: "w" });
+  assert.deepEqual(result.items[6], { path: "src/d.ts", operation: "delete" });
+  const inferred = normalizeApplyEditsInput({ edits: [{ path: "x.ts", content: "full" }] });
+  assert.deepEqual(inferred.items[0], { path: "x.ts", operation: "create", content: "full" });
+  const invalid = normalizeEditItem({ operation: "replace", path: "x.ts" }, undefined, "edit", 0);
+  assert.ok(invalid.error.includes("replace needs"));
+  const usesTop = normalizeEditItem({ file: "x.ts", old_str: "a", new_string: "b" }, undefined);
+  assert.deepEqual(usesTop.item, { path: "x.ts", operation: "replace", search: "a", replace: "b" });
+});
+
+test("normalizeApplyEditsInput rejects more than the 20-item cap", () => {
+  assert.equal(MAX_APPLY_EDIT_ITEMS, 20);
+  const writes = Array.from({ length: 21 }, (_, index) => ({ path: `f${index}.ts`, content: "x" }));
+  const result = normalizeApplyEditsInput({ writes });
+  assert.equal(result.tooMany, 21);
+  assert.equal(result.items.length, 0);
+  assert.ok(result.errors[0].includes("Too many changes"));
+  assert.ok(result.errors[0].includes("20"));
+});
+
+test("formatDiagnostics filters severity, caps entries and truncates messages", () => {
+  assert.equal(normalizeSeverityFilter("errors"), "error");
+  assert.equal(normalizeSeverityFilter("warn"), "warning");
+  assert.equal(normalizeSeverityFilter("anything"), "all");
+  assert.equal(matchesSeverity("warning", "warning"), true);
+  assert.equal(matchesSeverity("info", "warning"), false);
+  assert.equal(matchesSeverity("error", "warning"), true);
+  const entries = [
+    { path: "a.ts", line: 1, column: 2, severity: "error", message: "bad", source: "ts" },
+    { path: "b.ts", line: 3, column: 4, severity: "warning", message: "warn" },
+    { path: "c.ts", line: 5, column: 6, severity: "info", message: "info" },
+    { path: "d.ts", line: 7, column: 8, severity: "hint", message: "hint" },
+  ];
+  assert.equal(
+    formatDiagnostics(entries, { severity: "error" }),
+    "a.ts:1:2: [error] (ts) bad",
+  );
+  assert.ok(formatDiagnostics(entries, { severity: "warning" }).includes("warn"));
+  assert.ok(!formatDiagnostics(entries, { severity: "warning" }).includes("info"));
+  assert.ok(formatDiagnostics(entries, { severity: "all" }).includes("[hint] hint"));
+  assert.equal(formatDiagnostics([], { path: "src/a.ts" }), "No diagnostics reported for src/a.ts.");
+  assert.equal(formatDiagnostics([]), "No diagnostics reported in the workspace.");
+  const many = Array.from({ length: MAX_DIAGNOSTIC_ENTRIES + 5 }, (_, index) => ({
+    path: "a.ts",
+    line: index + 1,
+    column: 1,
+    severity: "error",
+    message: "x",
+  }));
+  const capped = formatDiagnostics(many);
+  assert.equal(capped.split("\n").filter((line) => line.includes(": [error]")).length, MAX_DIAGNOSTIC_ENTRIES);
+  assert.ok(capped.includes("(5 more diagnostics omitted)"));
+  const long = formatDiagnostics([
+    { path: "a.ts", line: 1, column: 1, severity: "error", message: "x".repeat(400) },
+  ]);
+  assert.ok(long.includes(`${"x".repeat(300)}...`));
+  assert.ok(!long.endsWith("x".repeat(301)));
+});
+
+test("getField reads positional or sparse bundle fields", () => {
+  const positional = [];
+  positional[43] = ["value"];
+  assert.deepEqual(getField(positional, 43), ["value"]);
+  const sparse = ["text", null, { "44": { marker: true } }];
+  assert.deepEqual(getField(sparse, 43), { marker: true });
+  assert.equal(getField(undefined, 43), undefined);
+  assert.equal(getField([], 43), undefined);
+});
+
+test("extractCitations resolves [cite:] markers, dedupes by id and sorts", () => {
+  const entry = (url, title) => {
+    const e = [];
+    e[3] = [[null, url, title]];
+    return e;
+  };
+  const groups = [
+    [["[cite: 2, 1]"], [entry("https://two.example", "Two"), entry("https://one.example", "One")]],
+    [["[cite: 2, 3]"], [entry("https://dup.example", "Dup"), entry("https://three.example", "Three")]],
+    [["[cite: 4]"], [entry("", "No URL")]],
+  ];
+  assert.deepEqual(extractCitations(groups), [
+    { id: 1, url: "https://one.example", title: "One" },
+    { id: 2, url: "https://two.example", title: "Two" },
+    { id: 3, url: "https://three.example", title: "Three" },
+  ]);
+  assert.deepEqual(extractCitations(undefined), []);
+});
+
+test("parseResponseText and streamGeminiWeb surface rich-content citations", async () => {
+  const entry = [];
+  entry[3] = [[null, "https://news.example/article", "Example News"]];
+  const groups = [[["[cite: 1]"], [entry]]];
+  const rich = ["rc1rich", null, { "44": groups }];
+  const cited = candidate("Answer [cite: 1]", "", true);
+  cited[12] = rich;
+  const body = ")]}'\n" + frame([part([cited])]);
+  const events = parseResponseText(body);
+  assert.deepEqual(events.at(-1).candidates[0].citations, [
+    { id: 1, url: "https://news.example/article", title: "Example News" },
+  ]);
+  const seen = [];
+  const fetchFn = async () =>
+    new Response(body, { status: 200, headers: { "Content-Type": "text/plain" } });
+  const result = await streamGeminiWeb({
+    fetchFn,
+    cookies: { "__Secure-1PSID": "x" },
+    tokens: { at: "AT", bl: "BL", hl: "en" },
+    model: findWebModel("gemini-3-flash"),
+    prompt: "search",
+    callbacks: { onCitations: (citations) => seen.push(citations) },
+  });
+  assert.equal(result.text, "Answer [cite: 1]");
+  assert.deepEqual(result.citations, [
+    { id: 1, url: "https://news.example/article", title: "Example News" },
+  ]);
+  assert.ok(seen.length >= 1);
+  assert.deepEqual(seen.at(-1), result.citations);
+});
+
+test("buildGenerateRequest honors an explicit hl override", () => {
+  const req = buildGenerateRequest({
+    prompt: "hello",
+    model: findWebModel("gemini-3-flash"),
+    tokens: { at: "AT", bl: "BL", hl: "en" },
+    sessionId: "sess",
+    uuid: "11111111-2222-3333-4444-555555555555",
+    reqId: 1,
+    hl: "ko",
+  });
+  const outer = JSON.parse(new URLSearchParams(req.body).get("f.req"));
+  const inner = JSON.parse(outer[1]);
+  assert.deepEqual(inner[1], ["ko"]);
 });

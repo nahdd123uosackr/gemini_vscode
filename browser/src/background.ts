@@ -569,6 +569,8 @@ async function runGenerate(input: {
     let lastThoughts = "";
     let cid = "";
     let rid = "";
+    let lastCitations = "[]";
+    const citationMap = new Map<number, { id: number; url: string; title?: string }>();
     let chunkCount = 0;
     let postFailure: string | undefined;
     let lastEnqueueAt = Date.now();
@@ -610,7 +612,13 @@ async function runGenerate(input: {
         const thoughtsDelta = deltaFromSnapshot(lastThoughts, first.thoughts);
         lastText = textDelta.full;
         lastThoughts = thoughtsDelta.full;
-        if (textDelta.delta || thoughtsDelta.delta) {
+        for (const citation of first.citations) {
+          if (!citationMap.has(citation.id)) citationMap.set(citation.id, citation);
+        }
+        const citationsNow = JSON.stringify([...citationMap.values()].sort((a, b) => a.id - b.id));
+        const citationsChanged = citationsNow !== lastCitations;
+        if (citationsChanged) lastCitations = citationsNow;
+        if (textDelta.delta || thoughtsDelta.delta || citationsChanged) {
           chunkCount += 1;
           if (!gotFirstOutput) {
             gotFirstOutput = true;
@@ -624,6 +632,11 @@ async function runGenerate(input: {
             jobId,
             ...(textDelta.delta ? { text: textDelta.delta } : {}),
             ...(thoughtsDelta.delta ? { thoughts: thoughtsDelta.delta } : {}),
+            ...(citationsChanged
+              ? {
+                  citations: [...citationMap.values()].sort((a, b) => a.id - b.id),
+                }
+              : {}),
           });
           postedDelta = true;
         }
@@ -651,6 +664,9 @@ async function runGenerate(input: {
       jobId,
       cid: cid || undefined,
       rid: rid || undefined,
+      ...(citationMap.size > 0
+        ? { citations: [...citationMap.values()].sort((a, b) => a.id - b.id) }
+        : {}),
     });
   } catch (error) {
     clearTimers();

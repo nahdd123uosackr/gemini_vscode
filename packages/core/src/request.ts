@@ -87,7 +87,7 @@ function isNoHangModel(model: WebModelDef): boolean {
 
 export function buildGenerateRequest(input: GenerateRequestInput): GenerateRequest {
   const { prompt, model, tokens } = input;
-  const hl = "en";
+  const hl = input.hl?.trim() || "en";
   const uuid = input.uuid.toUpperCase();
   const level = thinkingLevel(model);
 
