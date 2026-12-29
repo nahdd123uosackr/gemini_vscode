@@ -215,23 +215,24 @@ export class GeminiChatProvider
         `tools=${catalog.entries.length} toolMode=${toolsRequired ? "required" : "auto"}`,
     );
 
-    // Thoughts are buffered and emitted as a collapsible block before the
-    // first text delta, so reasoning never pollutes the answer body.
-    let thoughts = "";
-    let thoughtsEmitted = false;
-    const emitThoughts = (): void => {
-      if (thoughtsEmitted || !thoughts) return;
-      thoughtsEmitted = true;
-      progress.report(
-        new vscode.LanguageModelTextPart(
-          `<details>\n<summary>Gemini thinking</summary>\n\n${thoughts}\n\n</details>\n\n`,
-        ),
-      );
+    // Reasoning streams as native thinking parts (rendered collapsed in
+    // Copilot Chat) when the host exposes them. Markdown <details> would
+    // render expanded, so without the class thoughts stay out of the UI.
+    const ThinkingPart = (
+      vscode as unknown as {
+        LanguageModelThinkingPart?: typeof vscode.LanguageModelThinkingPart;
+      }
+    ).LanguageModelThinkingPart;
+    let thinkingOpen = false;
+    const closeThinking = (): void => {
+      if (!thinkingOpen || !ThinkingPart) return;
+      thinkingOpen = false;
+      progress.report(new ThinkingPart("", "", { vscode_reasoning_done: true }));
     };
     const emitText = (delta: string): void => {
       textChars += delta.length;
       chunkCount += 1;
-      emitThoughts();
+      closeThinking();
       progress.report(new vscode.LanguageModelTextPart(delta));
     };
     const toolDecoder = new ToolCallDecoder(
@@ -239,7 +240,7 @@ export class GeminiChatProvider
       emitText,
       (call) => {
         toolCallEmitted = true;
-        emitThoughts();
+        closeThinking();
         debugLog(`tool call: ${call.name} ${JSON.stringify(call.input).slice(0, 200)}`);
         this.log(`Tool call requested: ${call.name}`);
         progress.report(
@@ -252,7 +253,10 @@ export class GeminiChatProvider
       onText: (delta: string) => toolDecoder.push(delta),
       onThoughts: (delta: string) => {
         thoughtsChars += delta.length;
-        thoughts += delta;
+        if (ThinkingPart) {
+          thinkingOpen = true;
+          progress.report(new ThinkingPart(delta));
+        }
       },
       onLog: (message: string) => debugLog(message),
       signal: turnAbort.signal,
@@ -268,7 +272,7 @@ export class GeminiChatProvider
         toolContext,
       );
       toolDecoder.finish();
-      emitThoughts();
+      closeThinking();
       debugLog(
         `chat done: model=${model.id} in ${Date.now() - startedAt}ms ` +
           `text=${textChars} chars, thoughts=${thoughtsChars} chars, chunks=${chunkCount}` +
