@@ -62,22 +62,38 @@ export async function locateGeminiServer(
   return null;
 }
 
-/** VS Code -> browser. */
-export type ServerToBrowser =
-  | {
-      type: "generate";
-      jobId: string;
-      prompt: string;
-      model: WebModelDef;
-      hl?: string;
-    }
-  | { type: "cancel"; jobId: string }
-  | { type: "ping"; nonce: number };
+/**
+ * Relay transport is HTTP long-polling (the M365 companion model), not a
+ * persistent WebSocket: a Manifest V3 service worker cannot hold a socket
+ * open reliably, so the browser polls GET /relay/poll for jobs and posts
+ * results back. Polling needs no keepalive traffic beyond the poll itself.
+ */
 
-/** Browser -> VS Code. Chunk text/thoughts are deltas of cumulative snapshots. */
-export type BrowserToServer =
-  | { type: "ready" }
-  | { type: "pong"; nonce: number }
-  | { type: "chunk"; jobId: string; text?: string; thoughts?: string }
-  | { type: "done"; jobId: string; cid?: string; rid?: string }
-  | { type: "error"; jobId: string; message: string };
+/** A generate job handed to the browser in a poll response. */
+export interface RelayJobRequest {
+  jobId: string;
+  prompt: string;
+  model: WebModelDef;
+  hl?: string;
+}
+
+export interface RelayPollResponse {
+  job?: RelayJobRequest;
+  /** Active job ids the browser should abort (cancelled server-side). */
+  cancels?: string[];
+}
+
+/** POST /relay/chunk body. Text/thoughts are deltas of cumulative snapshots. */
+export interface RelayChunkBody {
+  jobId: string;
+  text?: string;
+  thoughts?: string;
+}
+
+/** POST /relay/done body; `error` set instead of a normal completion. */
+export interface RelayDoneBody {
+  jobId: string;
+  error?: string;
+  cid?: string;
+  rid?: string;
+}

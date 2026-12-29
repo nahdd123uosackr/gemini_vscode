@@ -1,7 +1,7 @@
 {
   "name": "gemini-web-vscode",
   "displayName": "Gemini Web for VS Code (unofficial)",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Use your gemini.google.com session (Google AI Free / Pro / Ultra) as chat models in VS Code Copilot Chat. No API key needed. Unofficial; not affiliated with Google.",
   "publisher": "nahdd123uosackr",
   "license": "MIT",
@@ -45,8 +45,7 @@
     "package": "npm run build && mkdir -p ../releases && vsce package --no-dependencies --allow-missing-repository --out ../releases/gemini-web-vscode.vsix"
   },
   "dependencies": {
-    "@gemini-vscode/core": "*",
-    "ws": "^8.18.0"
+    "@gemini-vscode/core": "*"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

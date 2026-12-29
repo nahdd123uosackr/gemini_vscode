@@ -12,9 +12,10 @@ import {
   randomUuid,
   SERVER_PORTS,
   SESSION_COOKIE_NAMES,
-  type BrowserToServer,
   type InitTokens,
-  type ServerToBrowser,
+  type RelayChunkBody,
+  type RelayDoneBody,
+  type RelayPollResponse,
   type SessionCookies,
   type SyncPayload,
   type WebModelDef,
@@ -29,10 +30,17 @@ interface Status {
 const TOKEN_CACHE_MS = 4 * 60 * 1000;
 const ALARM_NAME = "gemini-web-keepalive";
 const HEALTH_TIMEOUT_MS = 900;
+const POLL_WAIT_S = 20;
+const POLL_TIMEOUT_MS = 26_000;
+const POLL_RETRY_MS = 3_000;
 
-let socket: WebSocket | undefined;
-let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+let polling = false;
+let relayConnected = false;
 const activeJobs = new Map<string, AbortController>();
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 async function setStatus(partial: Partial<Status>): Promise<void> {
   const data: Record<string, unknown> = {};
@@ -148,14 +156,32 @@ async function ensureTokens(force = false): Promise<InitTokens> {
   return tokens;
 }
 
-function send(message: BrowserToServer): void {
-  if (socket?.readyState === WebSocket.OPEN) {
-    socket.send(JSON.stringify(message));
+/**
+ * HTTP relay (M365 companion model): jobs arrive via long-polling and
+ * results are posted back. A Manifest V3 service worker cannot hold a
+ * WebSocket open, so there is no socket to flap — the pending poll fetch
+ * is the keepalive, and the 30s alarm restarts polling after a worker
+ * restart.
+ */
+async function postRelay(
+  port: number,
+  path: "/relay/chunk" | "/relay/done",
+  body: RelayChunkBody | RelayDoneBody,
+): Promise<void> {
+  try {
+    await fetch(`http://127.0.0.1:${port}${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch (error) {
+    console.error(`[gemini-web] relay post ${path} failed:`, error);
   }
 }
 
 async function runGenerate(input: {
   jobId: string;
+  port: number;
   prompt: string;
   model: WebModelDef;
   hl?: string;
@@ -198,6 +224,11 @@ async function runGenerate(input: {
     let cid = "";
     let rid = "";
     let chunkCount = 0;
+    // Chunks must reach the server in stream order; chain the posts.
+    let postChain: Promise<void> = Promise.resolve();
+    const postChunk = (chunk: RelayChunkBody): void => {
+      postChain = postChain.then(() => postRelay(input.port, "/relay/chunk", chunk));
+    };
     const startedAt = Date.now();
     console.log(
       `[gemini-web] relay job ${jobId.slice(0, 8)}: model=${input.model.id} prompt=${input.prompt.length} chars (HTTP ${response.status})`,
@@ -217,8 +248,7 @@ async function runGenerate(input: {
         lastThoughts = thoughtsDelta.full;
         if (textDelta.delta || thoughtsDelta.delta) {
           chunkCount += 1;
-          send({
-            type: "chunk",
+          postChunk({
             jobId,
             ...(textDelta.delta ? { text: textDelta.delta } : {}),
             ...(thoughtsDelta.delta ? { thoughts: thoughtsDelta.delta } : {}),
@@ -236,74 +266,86 @@ async function runGenerate(input: {
           "(free-tier quota, context overflow, or model downgrade)",
       );
     }
-    send({ type: "done", jobId, cid: cid || undefined, rid: rid || undefined });
+    await postChain;
+    await postRelay(input.port, "/relay/done", {
+      jobId,
+      cid: cid || undefined,
+      rid: rid || undefined,
+    });
   } catch (error) {
     if (input.signal.aborted) return;
     const message = error instanceof Error ? error.message : String(error);
     console.error(`[gemini-web] relay job ${jobId.slice(0, 8)} failed: ${message}`);
-    send({ type: "error", jobId, message });
+    await postRelay(input.port, "/relay/done", { jobId, error: message });
   } finally {
     activeJobs.delete(jobId);
   }
 }
 
-function scheduleReconnect(): void {
-  if (reconnectTimer) return;
-  reconnectTimer = setTimeout(() => {
-    reconnectTimer = undefined;
-    void connectRelay();
-  }, 3000);
+async function pollOnce(port: number): Promise<RelayPollResponse> {
+  const active = [...activeJobs.keys()].join(",");
+  const url =
+    `http://127.0.0.1:${port}/relay/poll?wait=${POLL_WAIT_S}` +
+    (active ? `&active=${encodeURIComponent(active)}` : "");
+  const response = await fetch(url, { signal: AbortSignal.timeout(POLL_TIMEOUT_MS) });
+  if (!response.ok) {
+    throw new Error(`relay poll failed (HTTP ${response.status})`);
+  }
+  return (await response.json()) as RelayPollResponse;
 }
 
-async function connectRelay(): Promise<void> {
-  if (socket && socket.readyState <= WebSocket.OPEN) return;
-  const port = await locateServerPort();
-  if (!port) {
-    scheduleReconnect();
-    return;
-  }
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/relay`);
-  ws.onopen = () => {
-    socket = ws;
-    void chrome.storage.local.set({ gw_serverPort: port });
-    void setStatus({ relayConnected: true, lastError: "" });
-    send({ type: "ready" });
-  };
-  ws.onmessage = (event) => {
-    let message: ServerToBrowser;
+async function pollLoop(): Promise<void> {
+  let port: number | undefined;
+  for (;;) {
     try {
-      message = JSON.parse(String(event.data)) as ServerToBrowser;
-    } catch {
-      return;
+      port ??= (await locateServerPort()) ?? undefined;
+      if (!port) {
+        await sleep(POLL_RETRY_MS);
+        continue;
+      }
+      const poll = await pollOnce(port);
+      if (!relayConnected) {
+        relayConnected = true;
+        await setStatus({ relayConnected: true, lastError: "" });
+      }
+      for (const jobId of poll.cancels ?? []) {
+        activeJobs.get(jobId)?.abort();
+      }
+      if (poll.job) {
+        const controller = new AbortController();
+        activeJobs.set(poll.job.jobId, controller);
+        void runGenerate({
+          jobId: poll.job.jobId,
+          port,
+          prompt: poll.job.prompt,
+          model: poll.job.model,
+          hl: poll.job.hl,
+          signal: controller.signal,
+        });
+      }
+    } catch (error) {
+      port = undefined;
+      if (relayConnected) {
+        relayConnected = false;
+        await setStatus({ relayConnected: false });
+      }
+      console.error("[gemini-web] relay poll failed, retrying:", error);
+      await sleep(POLL_RETRY_MS);
     }
-    if (message.type === "ping") {
-      send({ type: "pong", nonce: message.nonce });
-    } else if (message.type === "cancel") {
-      activeJobs.get(message.jobId)?.abort();
-    } else if (message.type === "generate") {
-      const controller = new AbortController();
-      activeJobs.set(message.jobId, controller);
-      void runGenerate({
-        jobId: message.jobId,
-        prompt: message.prompt,
-        model: message.model,
-        hl: message.hl,
-        signal: controller.signal,
-      });
-    }
-  };
-  const onDown = (): void => {
-    if (socket === ws) socket = undefined;
-    void setStatus({ relayConnected: false });
-    scheduleReconnect();
-  };
-  ws.onclose = onDown;
-  ws.onerror = () => ws.close();
+  }
+}
+
+function ensurePolling(): void {
+  if (polling) return;
+  polling = true;
+  void pollLoop().finally(() => {
+    polling = false;
+  });
 }
 
 async function heartbeat(): Promise<void> {
   await syncCookies();
-  await connectRelay();
+  ensurePolling();
 }
 
 async function bootstrap(): Promise<void> {
@@ -348,7 +390,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           // Cookies synced; tokens refresh lazily on the next relay job.
         }
       }
-      await connectRelay();
+      ensurePolling();
       sendResponse(sync);
       return;
     }
@@ -371,7 +413,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       const cookies = await collectCookies();
       sendResponse({
         port: stored.gw_serverPort ?? 0,
-        relayConnected: socket?.readyState === WebSocket.OPEN,
+        relayConnected,
         hasGoogleSession: Boolean(cookies["__Secure-1PSID"]),
         lastSyncAt: stored.gw_lastSyncAt ?? 0,
         lastError: stored.gw_lastError ?? "",

@@ -1,13 +1,14 @@
 import * as http from "node:http";
-import { WebSocketServer, type WebSocket } from "ws";
 import * as vscode from "vscode";
 import {
   DEFAULT_PORT,
   hasSessionCookie,
   SERVER_PORTS,
-  type BrowserToServer,
   type HealthResponse,
-  type ServerToBrowser,
+  type RelayChunkBody,
+  type RelayDoneBody,
+  type RelayJobRequest,
+  type RelayPollResponse,
   type SyncPayload,
   type WebModelDef,
 } from "@gemini-vscode/core";
@@ -20,6 +21,11 @@ export interface RelayChunk {
 
 interface RelayJob {
   id: string;
+  prompt: string;
+  model: WebModelDef;
+  hl?: string;
+  createdAt: number;
+  pickedUp: boolean;
   queue: RelayChunk[];
   waiters: Array<() => void>;
   done: boolean;
@@ -30,7 +36,11 @@ interface RelayJob {
 
 const JOB_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_BODY_BYTES = 64 * 1024;
-const SERVER_VERSION = "0.7.0";
+const SERVER_VERSION = "0.9.0";
+/** A browser that polls at least this often counts as connected. */
+const RELAY_FRESH_MS = 45_000;
+const PICKUP_TIMEOUT_MS = 45_000;
+const POLL_MAX_WAIT_S = 25;
 
 /**
  * Origins allowed to talk to the loopback server. A web page cannot forge a
@@ -50,17 +60,20 @@ function isAllowedOrigin(origin: string | undefined): boolean {
 
 /**
  * Loopback-only local server. The browser extension pushes session
- * cookies/bootstrap tokens to POST /sync and executes relay jobs over a
- * WebSocket at /relay. No shared secret: the browser verifies the server via
- * /health's `service` marker, and the server verifies the caller via the
- * Origin allowlist above.
+ * cookies/bootstrap tokens to POST /sync and executes relay jobs fetched
+ * via HTTP long-polling at GET /relay/poll (results go to POST
+ * /relay/chunk and /relay/done). No shared secret: the browser verifies
+ * the server via /health's `service` marker, and the server verifies the
+ * caller via the Origin allowlist above.
  */
 export class LocalServer {
   private httpServer?: http.Server;
-  private wsServer?: WebSocketServer;
-  private socket?: WebSocket;
-  private pingTimer?: NodeJS.Timeout;
   private readonly jobs = new Map<string, RelayJob>();
+  private readonly pendingJobs: string[] = [];
+  private readonly pollWaiters = new Set<() => void>();
+  private readonly cancelledJobIds = new Set<string>();
+  private lastPollAt = 0;
+  private disposed = false;
   port: number = DEFAULT_PORT;
 
   constructor(
@@ -69,7 +82,7 @@ export class LocalServer {
   ) {}
 
   get relayConnected(): boolean {
-    return this.socket?.readyState === this.socket?.OPEN;
+    return Date.now() - this.lastPollAt < RELAY_FRESH_MS;
   }
 
   async start(preferredPort: number): Promise<number> {
@@ -102,7 +115,7 @@ export class LocalServer {
     hl?: string;
     signal?: AbortSignal;
   }): AsyncIterable<RelayChunk> {
-    if (!this.relayConnected || !this.socket) {
+    if (!this.relayConnected) {
       throw new Error(
         "Browser relay is not connected. Open Chrome/Edge with the Gemini Web companion extension installed.",
       );
@@ -110,6 +123,11 @@ export class LocalServer {
     const jobId = crypto.randomUUID();
     const job: RelayJob = {
       id: jobId,
+      prompt: input.prompt,
+      model: input.model,
+      hl: input.hl,
+      createdAt: Date.now(),
+      pickedUp: false,
       queue: [],
       waiters: [],
       done: false,
@@ -120,15 +138,10 @@ export class LocalServer {
       }, JOB_TIMEOUT_MS),
     };
     this.jobs.set(jobId, job);
+    this.pendingJobs.push(jobId);
+    this.notifyPollWaiters();
     const onAbort = () => this.cancelJob(jobId);
     input.signal?.addEventListener("abort", onAbort, { once: true });
-    this.send({
-      type: "generate",
-      jobId,
-      prompt: input.prompt,
-      model: input.model,
-      ...(input.hl ? { hl: input.hl } : {}),
-    });
     const server = this;
     server.debugLog(
       `relay job ${jobId.slice(0, 8)}: model=${input.model.id} prompt=${input.prompt.length} chars`,
@@ -154,7 +167,13 @@ export class LocalServer {
               if (job.error) throw new Error(job.error);
               return;
             }
-            await new Promise<void>((resolve) => job.waiters.push(resolve));
+            if (!job.pickedUp && Date.now() - job.createdAt > PICKUP_TIMEOUT_MS) {
+              job.error =
+                "Browser relay did not pick up the job (is the browser still open with the companion extension?)";
+              server.finishJob(job);
+              continue;
+            }
+            await server.waitForWake(job, 5_000);
           }
         } finally {
           server.debugLog(
@@ -173,14 +192,16 @@ export class LocalServer {
     const job = this.jobs.get(jobId);
     if (!job || job.done) return;
     job.cancelled = true;
-    this.send({ type: "cancel", jobId });
+    this.cancelledJobIds.add(jobId);
+    const pendingIndex = this.pendingJobs.indexOf(jobId);
+    if (pendingIndex >= 0) this.pendingJobs.splice(pendingIndex, 1);
+    this.notifyPollWaiters();
     this.finishJob(job);
   }
 
   async dispose(): Promise<void> {
-    if (this.pingTimer) clearInterval(this.pingTimer);
-    this.socket?.close();
-    this.wsServer?.close();
+    this.disposed = true;
+    this.notifyPollWaiters();
     for (const job of this.jobs.values()) {
       job.cancelled = true;
       this.finishJob(job);
@@ -210,11 +231,36 @@ export class LocalServer {
     for (const resolve of waiters) resolve();
   }
 
-  private send(message: ServerToBrowser): void {
-    const socket = this.socket;
-    if (socket && socket.readyState === socket.OPEN) {
-      socket.send(JSON.stringify(message));
-    }
+  private waitForWake(job: RelayJob, ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const waiter = (): void => {
+        clearTimeout(timer);
+        const index = job.waiters.indexOf(waiter);
+        if (index >= 0) job.waiters.splice(index, 1);
+        resolve();
+      };
+      const timer = setTimeout(waiter, ms);
+      job.waiters.push(waiter);
+    });
+  }
+
+  private notifyPollWaiters(): void {
+    const waiters = [...this.pollWaiters];
+    this.pollWaiters.clear();
+    for (const waiter of waiters) waiter();
+  }
+
+  private waitForPollWake(ms: number): Promise<void> {
+    if (ms <= 0) return Promise.resolve();
+    return new Promise((resolve) => {
+      const waiter = (): void => {
+        clearTimeout(timer);
+        this.pollWaiters.delete(waiter);
+        resolve();
+      };
+      const timer = setTimeout(waiter, ms);
+      this.pollWaiters.add(waiter);
+    });
   }
 
   private listen(port: number): Promise<void> {
@@ -226,66 +272,114 @@ export class LocalServer {
       server.listen(port, "127.0.0.1", () => {
         server.removeListener("error", reject);
         this.httpServer = server;
-        this.attachWebSocket(server);
         resolve();
       });
     });
   }
 
-  private attachWebSocket(server: http.Server): void {
-    const wss = new WebSocketServer({ noServer: true });
-    this.wsServer = wss;
-    server.on("upgrade", (request, socket, head) => {
-      const url = new URL(request.url ?? "/", "http://127.0.0.1");
-      if (
-        url.pathname !== "/relay" ||
-        !isAllowedOrigin(request.headers.origin)
-      ) {
-        socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
-        socket.destroy();
-        return;
-      }
-      wss.handleUpgrade(request, socket, head, (ws) => wss.emit("connection", ws));
-    });
-    wss.on("connection", (ws) => {
-      this.socket?.close();
-      this.socket = ws;
+  private async handlePoll(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    url: URL,
+  ): Promise<void> {
+    if (!isAllowedOrigin(req.headers.origin)) {
+      this.sendJson(res, 403, { ok: false, error: "Origin not allowed" });
+      return;
+    }
+    if (Date.now() - this.lastPollAt >= RELAY_FRESH_MS) {
       this.log("Browser relay connected.");
-      ws.on("message", (data) => this.handleSocketMessage(String(data)));
-      ws.on("close", () => {
-        if (this.socket === ws) this.socket = undefined;
-        this.log("Browser relay disconnected.");
-      });
-      this.pingTimer = setInterval(() => {
-        this.send({ type: "ping", nonce: Date.now() });
-      }, 20_000);
-    });
-    wss.on("close", () => {
-      if (this.pingTimer) clearInterval(this.pingTimer);
-    });
+    }
+    this.lastPollAt = Date.now();
+    const waitParam = Number.parseInt(url.searchParams.get("wait") ?? "", 10);
+    const waitS = Number.isFinite(waitParam)
+      ? Math.min(Math.max(waitParam, 0), POLL_MAX_WAIT_S)
+      : 20;
+    const active = new Set(
+      (url.searchParams.get("active") ?? "").split(",").filter(Boolean),
+    );
+    const hasDeliverable = () =>
+      this.pendingJobs.length > 0 || [...active].some((id) => this.cancelledJobIds.has(id));
+    if (!hasDeliverable()) {
+      await this.waitForPollWake(waitS * 1000);
+    }
+    this.lastPollAt = Date.now();
+    if (this.disposed) {
+      this.sendJson(res, 503, { ok: false, error: "server shutting down" });
+      return;
+    }
+    const cancels = [...active].filter((id) => this.cancelledJobIds.delete(id));
+    let jobRequest: RelayJobRequest | undefined;
+    while (this.pendingJobs.length > 0 && !jobRequest) {
+      const jobId = this.pendingJobs.shift()!;
+      const job = this.jobs.get(jobId);
+      if (job && !job.done) {
+        job.pickedUp = true;
+        jobRequest = {
+          jobId: job.id,
+          prompt: job.prompt,
+          model: job.model,
+          ...(job.hl ? { hl: job.hl } : {}),
+        };
+      }
+    }
+    const body: RelayPollResponse = {
+      ...(jobRequest ? { job: jobRequest } : {}),
+      ...(cancels.length > 0 ? { cancels } : {}),
+    };
+    this.sendJson(res, 200, body);
   }
 
-  private handleSocketMessage(raw: string): void {
-    let message: BrowserToServer;
+  private async readJsonBody<T>(req: http.IncomingMessage): Promise<T | undefined> {
     try {
-      message = JSON.parse(raw) as BrowserToServer;
+      return JSON.parse(await this.readBody(req)) as T;
     } catch {
+      return undefined;
+    }
+  }
+
+  private async handleChunk(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+  ): Promise<void> {
+    if (!isAllowedOrigin(req.headers.origin)) {
+      this.sendJson(res, 403, { ok: false, error: "Origin not allowed" });
       return;
     }
-    if (message.type !== "chunk" && message.type !== "done" && message.type !== "error") {
+    const body = await this.readJsonBody<RelayChunkBody>(req);
+    if (!body?.jobId) {
+      this.sendJson(res, 400, { ok: false, error: "invalid chunk" });
       return;
     }
-    const job = this.jobs.get(message.jobId);
-    if (!job) return;
-    if (message.type === "chunk") {
-      job.queue.push({ text: message.text, thoughts: message.thoughts });
+    const job = this.jobs.get(body.jobId);
+    if (job && !job.done) {
+      job.queue.push({
+        ...(body.text ? { text: body.text } : {}),
+        ...(body.thoughts ? { thoughts: body.thoughts } : {}),
+      });
       this.wake(job);
-    } else if (message.type === "done") {
-      this.finishJob(job);
-    } else {
-      job.error = message.message;
+    }
+    this.sendJson(res, 200, { ok: true });
+  }
+
+  private async handleDone(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+  ): Promise<void> {
+    if (!isAllowedOrigin(req.headers.origin)) {
+      this.sendJson(res, 403, { ok: false, error: "Origin not allowed" });
+      return;
+    }
+    const body = await this.readJsonBody<RelayDoneBody>(req);
+    if (!body?.jobId) {
+      this.sendJson(res, 400, { ok: false, error: "invalid done" });
+      return;
+    }
+    const job = this.jobs.get(body.jobId);
+    if (job) {
+      if (body.error) job.error = body.error;
       this.finishJob(job);
     }
+    this.sendJson(res, 200, { ok: true });
   }
 
   private async handleHttp(
@@ -314,6 +408,18 @@ export class LocalServer {
     }
     if (req.method === "POST" && url.pathname === "/sync") {
       await this.handleSync(req, res);
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/relay/poll") {
+      await this.handlePoll(req, res, url);
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/relay/chunk") {
+      await this.handleChunk(req, res);
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/relay/done") {
+      await this.handleDone(req, res);
       return;
     }
     this.sendJson(res, 404, { ok: false, error: "not found" });
