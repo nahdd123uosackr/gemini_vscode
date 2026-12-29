@@ -423,6 +423,28 @@ test("buildToolCatalog dedupes and instructions describe the fenced protocol", (
   assert.equal(buildToolProtocolInstructions(buildToolCatalog(undefined)), "");
 });
 
+test("tool protocol asks autopilot to call task_complete with the final answer", () => {
+  const catalog = buildToolCatalog([
+    { name: "read_file", description: "Read a file", inputSchema: { type: "object" } },
+    {
+      name: "task_complete",
+      description: "Signal that the task is complete",
+      inputSchema: {
+        type: "object",
+        properties: { summary: { type: "string" } },
+        required: ["summary"],
+      },
+    },
+  ]);
+  const instructions = buildToolProtocolInstructions(catalog);
+  assert.ok(instructions.includes("SAME reply"));
+  assert.ok(instructions.includes("never finish a completed task with plain text alone"));
+  assert.ok(instructions.includes("task_complete"));
+  const reminder = buildToolProtocolReminder(catalog);
+  assert.ok(reminder.includes("task_complete"));
+  assert.ok(reminder.includes("same reply"));
+});
+
 function collectDecoder(names) {
   const texts = [];
   const calls = [];

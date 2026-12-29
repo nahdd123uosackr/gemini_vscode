@@ -199,6 +199,7 @@ export class GeminiChatProvider
       if (debug) this.log(message);
     };
     let textChars = 0;
+    let responseText = "";
     let thoughtsChars = 0;
     let chunkCount = 0;
     let toolCallEmitted = false;
@@ -243,6 +244,7 @@ export class GeminiChatProvider
     };
     const emitText = (delta: string): void => {
       textChars += delta.length;
+      responseText += delta;
       chunkCount += 1;
       closeThinking();
       progress.report(new vscode.LanguageModelTextPart(delta));
@@ -285,6 +287,18 @@ export class GeminiChatProvider
       );
       toolDecoder.finish();
       closeThinking();
+      // Autopilot mode expects an explicit task_complete call; if the model
+      // answered in plain text instead, emit it in the same round so VS Code
+      // does not nudge into a new round and hide the final answer as an
+      // intermediate response.
+      if (!toolCallEmitted && textChars > 0 && catalog.callable.has("task_complete")) {
+        toolCallEmitted = true;
+        const summary = taskCompleteSummary(responseText);
+        debugLog(`task_complete: ${summary}`);
+        progress.report(
+          new vscode.LanguageModelToolCallPart(randomUUID(), "task_complete", { summary }),
+        );
+      }
       debugLog(
         `chat done: model=${model.id} in ${Date.now() - startedAt}ms ` +
           `text=${textChars} chars, thoughts=${thoughtsChars} chars, chunks=${chunkCount}` +
@@ -330,6 +344,15 @@ export class GeminiChatProvider
   dispose(): void {
     this.emitter.dispose();
   }
+}
+
+function taskCompleteSummary(text: string): string {
+  const line = text
+    .split(/\r?\n/)
+    .map((value) => value.trim())
+    .find((value) => value.length > 0 && !value.startsWith("```"));
+  const summary = (line ?? "Task completed").replace(/^#+\s*/, "").replace(/^[-*]\s+/, "");
+  return summary.length > 200 ? `${summary.slice(0, 200)}…` : summary;
 }
 
 export interface TurnOutcome {
