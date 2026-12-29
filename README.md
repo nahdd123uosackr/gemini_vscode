@@ -1,1 +1,111 @@
-# gemini_vscode
+# Gemini Web for VS Code (비공식 확장)
+
+[gemini.google.com](https://gemini.google.com) 웹 세션(무료 / Google AI Pro / Ultra 구독)을
+VS Code Copilot Chat의 모델 선택 목록에 올리는 확장입니다. API 키 없이, 브라우저에 로그인한
+그 계정 그대로 Gemini 웹 모델을 VS Code에서 대화형으로 사용할 수 있습니다.
+
+> M365 Copilot을 VS Code에 연결하는 방식(M365CopilotVSCode)의 Gemini판입니다.
+> **비공식 프로젝트**이며 Google과 제휴·보증 관계가 없습니다. Gemini 웹 자동화는 Google
+> 이용약관에 저촉될 수 있으니 사용 책임은 사용자에게 있습니다. 모델 헤더/프로토콜은
+> 예고 없이 바뀔 수 있습니다.
+
+## 구성
+
+```
+gemini_vscode/
+├── packages/core/   Gemini 웹 프로토콜 코어 (토큰 파싱, StreamGenerate 요청/응답 파싱, 모델 카탈로그)
+├── vscode/          VS Code 확장 (LanguageModelChatProvider + 페어링 서버 + Accounts 메뉴)
+└── browser/         Chrome 확장 (MV3) — 쿠키 동기화 + 릴레이 실행
+```
+
+- VS Code 확장은 `vscode.lm.registerLanguageModelChatProvider`로 모델을 등록합니다.
+  Copilot Chat 모델 피커에서 "Gemini Web" 모델을 고르면 됩니다.
+- Chrome 확장은 `__Secure-1PSID` / `__Secure-1PSIDTS` 쿠키와 페이지의 부트스트랩 값
+  (SNlM0e 등)을 **127.0.0.1 루프백 서버 + 페어링 토큰**으로 VS Code에 보냅니다.
+  세션 비밀값은 VS Code SecretStorage(운영체제 키체인)에만 저장됩니다.
+- 전송 방식(`geminiWeb.transport`):
+  - `auto` (기본): Chrome 릴레이가 연결돼 있으면 Chrome 프로세스에서 요청을 실행하고,
+    아니면 VS Code가 동기화된 쿠키로 직접 호출합니다.
+  - `relay`: 항상 Chrome에서 실행합니다. (Google이 쿠키 세션을 기기/브라우저에 묶기 시작한
+    형태의 정책 변경에도 가장 강합니다.)
+  - `direct`: 항상 VS Code에서 쿠키로 직접 호출합니다.
+
+## 설치
+
+요구 사항: Node ≥ 20 (빌드 시), VS Code ≥ 1.104, Chrome/Edge.
+
+```bash
+npm install
+npm run build
+bash scripts/package.sh   # releases/gemini-web-vscode.vsix + releases/gemini-web-chrome.zip 생성
+```
+
+- VS Code: `code --install-extension releases/gemini-web-vscode.vsix`
+- Chrome: `chrome://extensions` → 개발자 모드 → "압축해제된 확장 프로그램을 로드합니다" →
+  `browser/dist` 선택 (또는 zip을 풀어서 선택)
+
+## 사용법
+
+1. VS Code에서 **Gemini Web: Sign in with Browser** 명령 실행 (또는 상태바 ✨ 클릭)
+   → gemini.google.com이 열리고 페어링 안내가 표시됩니다.
+2. Chrome 확장 팝업에 **페어링 토큰**(`Gemini Web: Show Browser Pairing Token`으로 확인)과
+   포트(기본 47831)를 넣어 저장하면 자동 연결됩니다. gemini.google.com에 로그인돼 있으면
+   쿠키가 자동 동기화됩니다. (팝업의 "지금 쿠키 동기화" 버튼으로 수동 동기화도 가능합니다.)
+3. Copilot Chat을 열고 모델 피커에서 Gemini 모델을 선택해 대화합니다.
+4. 연결 확인: **Gemini Web: Test Connection**
+
+Chrome 확장이 없으면 **Gemini Web: Paste Session Cookies**로 `__Secure-1PSID` 값을 직접
+붙여넣어도 됩니다 (DevTools → Application → Cookies).
+
+AI Studio API 키(`Gemini Web: Set Gemini API Key`)를 넣으면 공식 API 모델
+(Gemini 2.5 Flash/Pro 등)도 모델 피커에 함께 나타납니다.
+
+## 모델
+
+| 모델 | 티어 | 비고 |
+| --- | --- | --- |
+| Gemini 3 Flash / Flash Thinking / Pro / Flash Lite | 무료 웹 | gemini.google.com 계정 한도 적용 |
+| Gemini 3 Flash·Pro·Flash Lite (AI Pro) | Google AI Pro | 프리미엄 헤더 |
+| Gemini 3 Flash·Pro (AI Ultra) | Google AI Ultra | 프리미엄 헤더 |
+| Gemini 2.5 Flash / Pro / 2.0 Flash (API key) | 공식 API | AI Studio 키 필요 |
+
+## 설정
+
+| 설정 | 기본값 | 설명 |
+| --- | --- | --- |
+| `geminiWeb.transport` | `auto` | `auto` / `direct` / `relay` |
+| `geminiWeb.port` | `47831` | 루프백 페어링 서버 포트 (바쁘면 다음 포트로 폴백) |
+| `geminiWeb.hl` | `""` | Gemini 언어 (`""`면 계정 언어) |
+| `geminiWeb.maxTranscriptChars` | `120000` | 1회 요청에 보내는 대화 기록 최대 문자 |
+
+## 보안 메모
+
+- 서버는 `127.0.0.1`에만 바인딩되고, 동기화/릴레이 연결 모두 페어링 토큰이 필요합니다.
+- 쿠키·API 키는 VS Code SecretStorage에만 저장됩니다. 설정 파일이나 로그에 쓰지 않습니다.
+- **Gemini Web: Sign Out**을 실행하면 저장된 세션 정보가 모두 삭제됩니다.
+
+## 한계 (v0.1)
+
+- 이미지 입력은 아직 미지원입니다 (웹 업로드 프로토콜이 별도라 첨부는 플레이스홀더로 표시).
+- 웹 모델은 텍스트 전용이라 에이전트 도구 호출(`toolCalling`)을 선언하지 않습니다.
+  일반 채팅/질문/코드 설명 용도이며, 도구 사용이 필요하면 API 키 모델을 사용하세요.
+- Gemini 웹 사용 한도는 웹 계정의 한도를 그대로 따릅니다 (1037 에러 = 한도 초과).
+
+## 개발
+
+```bash
+npm run build       # core → vscode → browser
+npm run typecheck
+npm test            # core 단위 테스트 (프로토콜 파싱 픽스처 포함)
+bash scripts/package.sh
+```
+
+`vX.Y.Z` 태그를 푸시하면 GitHub Actions가 `.vsix`와 Chrome zip을 릴리스에 첨부합니다.
+
+## English summary
+
+Unofficial VS Code extension that brings your gemini.google.com session (Free / AI Pro /
+Ultra) into Copilot Chat as language models, plus a Chrome MV3 companion that syncs the
+session cookies over a pairing-token-guarded loopback server and can relay requests through
+Chrome. An optional AI Studio API-key mode uses the official Gemini API. Not affiliated with
+Google; use at your own risk and responsibility under Google's terms.

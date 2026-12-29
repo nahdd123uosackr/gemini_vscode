@@ -1,0 +1,8 @@
+node_modules/
+dist/
+releases/
+*.vsix
+*.zip
+out/
+.tmp-*/
+.DS_Store

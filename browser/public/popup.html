@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="popup.css" />
+    <title>Gemini Web for VS Code</title>
+  </head>
+  <body>
+    <main>
+      <label>
+        <span data-i18n="popupPairingLabel">Pairing token (from VS Code)</span>
+        <input id="pairing" type="password" autocomplete="off" spellcheck="false" />
+      </label>
+      <label>
+        <span data-i18n="popupPortLabel">VS Code port</span>
+        <input id="port" type="number" min="1024" max="65535" step="1" />
+      </label>
+      <div class="row">
+        <button id="save" type="button" data-i18n="popupSave">Save &amp; connect</button>
+        <button id="sync" type="button" data-i18n="popupSync">Sync cookies now</button>
+      </div>
+      <button id="open" type="button" class="wide" data-i18n="popupOpen">Open gemini.google.com</button>
+      <div id="status" role="status"></div>
+      <p class="hint" data-i18n="popupHint">
+        In VS Code run “Gemini Web: Show Browser Pairing Token”, paste it here, sign in at
+        gemini.google.com, then sync.
+      </p>
+    </main>
+    <script src="popup.js"></script>
+  </body>
+</html>

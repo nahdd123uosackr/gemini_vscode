@@ -1,0 +1,54 @@
+{
+  "extName": {
+    "message": "Gemini Web for VS Code (비공식)",
+    "description": "확장 이름"
+  },
+  "extDescription": {
+    "message": "gemini.google.com 세션을 루프백으로 Gemini Web VS Code 확장에 동기화하고, 채팅 요청을 Chrome을 통해 중계합니다. 비공식 확장이며 Google과 제휴하지 않습니다.",
+    "description": "확장 설명"
+  },
+  "actionTitle": {
+    "message": "Gemini Web for VS Code",
+    "description": "액션 버튼 툴팁"
+  },
+  "popupPairingLabel": {
+    "message": "페어링 토큰 (VS Code에서 확인)",
+    "description": "페어링 토큰 입력 라벨"
+  },
+  "popupPortLabel": {
+    "message": "VS Code 포트",
+    "description": "포트 입력 라벨"
+  },
+  "popupSave": {
+    "message": "저장 및 연결",
+    "description": "페어링 설정 저장 버튼"
+  },
+  "popupSync": {
+    "message": "지금 쿠키 동기화",
+    "description": "동기화 버튼"
+  },
+  "popupOpen": {
+    "message": "gemini.google.com 열기",
+    "description": "Gemini 열기 버튼"
+  },
+  "popupHint": {
+    "message": "VS Code에서 “Gemini Web: Show Browser Pairing Token”을 실행해 토큰을 복사한 뒤 여기에 붙여넣고, gemini.google.com에 로그인한 후 동기화하세요.",
+    "description": "설정 안내"
+  },
+  "statusRelayOn": {
+    "message": "VS Code에 릴레이 연결됨",
+    "description": "릴레이 상태"
+  },
+  "statusRelayOff": {
+    "message": "릴레이 연결 안 됨",
+    "description": "릴레이 상태"
+  },
+  "statusSynced": {
+    "message": "세션 동기화됨",
+    "description": "최근 동기화 상태"
+  },
+  "statusNotSynced": {
+    "message": "아직 세션 동기화 안 됨",
+    "description": "최근 동기화 상태"
+  }
+}

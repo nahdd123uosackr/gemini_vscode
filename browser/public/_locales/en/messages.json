@@ -1,0 +1,54 @@
+{
+  "extName": {
+    "message": "Gemini Web for VS Code (unofficial)",
+    "description": "Extension name"
+  },
+  "extDescription": {
+    "message": "Syncs your gemini.google.com session to the Gemini Web VS Code extension over loopback, and relays chat requests through Chrome. Unofficial; not affiliated with Google.",
+    "description": "Extension description"
+  },
+  "actionTitle": {
+    "message": "Gemini Web for VS Code",
+    "description": "Action button tooltip"
+  },
+  "popupPairingLabel": {
+    "message": "Pairing token (from VS Code)",
+    "description": "Pairing token field label"
+  },
+  "popupPortLabel": {
+    "message": "VS Code port",
+    "description": "Port field label"
+  },
+  "popupSave": {
+    "message": "Save & connect",
+    "description": "Save pairing settings button"
+  },
+  "popupSync": {
+    "message": "Sync cookies now",
+    "description": "Sync button"
+  },
+  "popupOpen": {
+    "message": "Open gemini.google.com",
+    "description": "Open Gemini button"
+  },
+  "popupHint": {
+    "message": "In VS Code run “Gemini Web: Show Browser Pairing Token”, paste it here, sign in at gemini.google.com, then sync.",
+    "description": "Setup hint"
+  },
+  "statusRelayOn": {
+    "message": "Relay connected to VS Code",
+    "description": "Relay status"
+  },
+  "statusRelayOff": {
+    "message": "Relay not connected",
+    "description": "Relay status"
+  },
+  "statusSynced": {
+    "message": "Session synced",
+    "description": "Last sync status"
+  },
+  "statusNotSynced": {
+    "message": "Session not synced yet",
+    "description": "Last sync status"
+  }
+}

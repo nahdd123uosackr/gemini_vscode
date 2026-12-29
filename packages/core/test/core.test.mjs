@@ -1,0 +1,183 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  buildCookieHeader,
+  buildGenerateRequest,
+  buildModelHeader,
+  deltaFromSnapshot,
+  extractEvents,
+  extractInitTokens,
+  findWebModel,
+  flattenTranscript,
+  FrameParser,
+  parseApiSseLine,
+  parseCookieInput,
+  parseResponseText,
+  streamGeminiWeb,
+} from "../dist/index.js";
+
+function frame(parts) {
+  const json = JSON.stringify(parts);
+  return `${json.length}\n${json}`;
+}
+
+function candidate(text, thoughts = "", completed = false) {
+  const c = ["rc1", [text]];
+  c[37] = [[thoughts]];
+  c[8] = [completed ? 2 : 1];
+  return c;
+}
+
+function part(candidates, cid = "c123", rid = "r456") {
+  const inner = [null, [cid, rid], null, null, candidates];
+  return [null, null, JSON.stringify(inner)];
+}
+
+test("extractInitTokens reads WIZ_global_data fields", () => {
+  const html = `<script>{"SNlM0e":"at-token","cfb2h":"bl-123","FdrFJe":"fsid-9","TuX5cc":"ko"}</script>`;
+  assert.deepEqual(extractInitTokens(html), {
+    at: "at-token",
+    bl: "bl-123",
+    fsid: "fsid-9",
+    hl: "ko",
+  });
+});
+
+test("cookie helpers keep only the 1PSID pair", () => {
+  assert.deepEqual(
+    parseCookieInput("__Secure-1PSID=abc; OTHER=x; __Secure-1PSIDTS=ts;"),
+    { "__Secure-1PSID": "abc", "__Secure-1PSIDTS": "ts" },
+  );
+  assert.deepEqual(parseCookieInput("raw-psid"), { "__Secure-1PSID": "raw-psid" });
+  assert.equal(
+    buildCookieHeader({ "__Secure-1PSID": "a", "__Secure-1PSIDTS": "b", NOPE: "n" }),
+    "__Secure-1PSID=a; __Secure-1PSIDTS=b",
+  );
+});
+
+test("buildModelHeader encodes id, tier and thinking flag", () => {
+  const flash = findWebModel("gemini-3-flash");
+  const header = JSON.parse(buildModelHeader(flash, "SESS"));
+  assert.equal(header[4], "fbb127bbb056c959");
+  assert.equal(header[11], 1);
+  assert.equal(header[14], 1);
+  assert.equal(header[15], 1);
+  assert.equal(header[16], "SESS");
+
+  const thinking = findWebModel("gemini-3-flash-thinking");
+  assert.equal(JSON.parse(buildModelHeader(thinking, "S"))[15], 2);
+});
+
+test("buildGenerateRequest shapes f.req like the web app", () => {
+  const model = findWebModel("gemini-3-pro");
+  const req = buildGenerateRequest({
+    prompt: "hello",
+    model,
+    tokens: { at: "AT", bl: "BL", fsid: "FS", hl: "en" },
+    sessionId: "sess",
+    uuid: "11111111-2222-3333-4444-555555555555",
+    reqId: 42,
+  });
+  assert.match(req.url, /bl=BL/);
+  assert.match(req.url, /f\.sid=FS/);
+  const body = new URLSearchParams(req.body);
+  assert.equal(body.get("at"), "AT");
+  const outer = JSON.parse(body.get("f.req"));
+  const inner = JSON.parse(outer[1]);
+  assert.deepEqual(inner[0], ["hello", 0, null, null, null, null, 0]);
+  assert.deepEqual(inner[1], ["en"]);
+  assert.equal(inner[7], 1);
+  assert.equal(inner[79], 3);
+  assert.equal(inner[80], 1);
+  assert.equal(inner[59], "11111111-2222-3333-4444-555555555555");
+  const modelHeader = JSON.parse(req.headers["x-goog-ext-525001261-jspb"]);
+  assert.equal(modelHeader[4], "9d8ca3786ebdfbea");
+  assert.equal(modelHeader[16], "sess");
+});
+
+test("FrameParser handles split chunks and the anti-XSSI prefix", () => {
+  const parser = new FrameParser();
+  const body = ")]}'\n" + frame([part([candidate("Hel")])]) + frame([part([candidate("Hello")])]);
+  const frames = [];
+  for (let i = 0; i < body.length; i += 7) frames.push(...parser.feed(body.slice(i, i + 7)));
+  assert.equal(frames.length, 2);
+  const events = extractEvents(frames);
+  assert.equal(events[0].candidates[0].text, "Hel");
+  assert.equal(events[1].candidates[0].text, "Hello");
+  assert.equal(events[1].cid, "c123");
+});
+
+test("deltaFromSnapshot diffs cumulative candidate text", () => {
+  assert.equal(deltaFromSnapshot("Hel", "Hello").delta, "lo");
+  assert.equal(deltaFromSnapshot("", "Hi").delta, "Hi");
+  assert.equal(deltaFromSnapshot("Hello", "Hello!").delta, "!");
+});
+
+test("error codes surface from part[5]", () => {
+  const errPart = [null, null, null, null, null, [null, null, [[null, [1037]]]]];
+  const events = extractEvents([errPart]);
+  assert.equal(events[0].errorCode, 1037);
+});
+
+test("parseResponseText parses a full body", () => {
+  const body = ")]}'\n" + frame([part([candidate("done", "", true)])]);
+  const events = parseResponseText(body);
+  assert.equal(events.at(-1).candidates[0].text, "done");
+  assert.equal(events.at(-1).candidates[0].completed, true);
+});
+
+test("flattenTranscript keeps a single user prompt clean", () => {
+  assert.equal(flattenTranscript([{ role: "user", text: "hi" }]), "hi");
+  const withSystem = flattenTranscript([
+    { role: "system", text: "Be terse." },
+    { role: "user", text: "hi" },
+  ]);
+  assert.match(withSystem, /Be terse\./);
+});
+
+test("flattenTranscript labels multi-turn history and caps size", () => {
+  const out = flattenTranscript([
+    { role: "user", text: "a" },
+    { role: "assistant", text: "b" },
+    { role: "user", text: "c" },
+  ]);
+  assert.match(out, /User: a/);
+  assert.match(out, /Assistant: b/);
+  assert.match(out, /Assistant:\s*$/);
+  const capped = flattenTranscript(
+    [
+      { role: "user", text: "x".repeat(50) },
+      { role: "user", text: "y".repeat(50) },
+    ],
+    40,
+  );
+  assert.ok(capped.length <= 40 + 40);
+});
+
+test("parseApiSseLine extracts text deltas", () => {
+  const line = 'data: {"candidates":[{"content":{"parts":[{"text":"Hel"},{"text":"lo"}]}}]}';
+  assert.equal(parseApiSseLine(line), "Hello");
+  assert.equal(parseApiSseLine("data: [DONE]"), "");
+  assert.equal(parseApiSseLine("event: x"), "");
+});
+
+test("streamGeminiWeb streams cumulative snapshots as deltas", async () => {
+  const body =
+    ")]}'\n" +
+    frame([part([candidate("Hel", "thinking")])]) +
+    frame([part([candidate("Hello", "thinking hard", true)])]);
+  const seen = [];
+  const fetchFn = async () =>
+    new Response(body, { status: 200, headers: { "Content-Type": "text/plain" } });
+  const result = await streamGeminiWeb({
+    fetchFn,
+    cookies: { "__Secure-1PSID": "x" },
+    tokens: { at: "AT", bl: "BL", hl: "en" },
+    model: findWebModel("gemini-3-flash"),
+    prompt: "hi",
+    callbacks: { onText: (d) => seen.push(d) },
+  });
+  assert.equal(seen.join(""), "Hello");
+  assert.equal(result.text, "Hello");
+  assert.equal(result.cid, "c123");
+});

@@ -1,0 +1,21 @@
+{
+  "name": "gemini-vscode",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Gemini Web (gemini.google.com) in VS Code as chat models, with a Chrome companion extension that syncs the browser session over loopback.",
+  "license": "MIT",
+  "workspaces": [
+    "packages/core",
+    "vscode",
+    "browser"
+  ],
+  "scripts": {
+    "build": "npm run build -w @gemini-vscode/core && npm run build -w gemini-web-vscode && npm run build -w gemini-web-browser",
+    "typecheck": "npm run build -w @gemini-vscode/core && npm run typecheck -w @gemini-vscode/core && npm run typecheck -w gemini-web-vscode && npm run typecheck -w gemini-web-browser",
+    "test": "npm test -w @gemini-vscode/core",
+    "package": "bash scripts/package.sh"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

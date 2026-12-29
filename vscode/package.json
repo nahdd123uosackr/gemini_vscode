@@ -1,0 +1,137 @@
+{
+  "name": "gemini-web-vscode",
+  "displayName": "Gemini Web for VS Code (unofficial)",
+  "version": "0.1.0",
+  "description": "Use your gemini.google.com session (Google AI Free / Pro / Ultra) as chat models in VS Code Copilot Chat. No API key needed. Unofficial; not affiliated with Google.",
+  "publisher": "nahdd123uosackr",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nahdd123uosackr/gemini_vscode.git",
+    "directory": "vscode"
+  },
+  "homepage": "https://github.com/nahdd123uosackr/gemini_vscode#readme",
+  "bugs": {
+    "url": "https://github.com/nahdd123uosackr/gemini_vscode/issues"
+  },
+  "engines": {
+    "vscode": "^1.104.0"
+  },
+  "categories": [
+    "AI",
+    "Chat"
+  ],
+  "keywords": [
+    "gemini",
+    "gemini web",
+    "google gemini",
+    "copilot chat",
+    "language model",
+    "llm",
+    "ai assistant"
+  ],
+  "icon": "icon.png",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.cjs",
+  "scripts": {
+    "build": "esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --outfile=dist/extension.cjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "watch": "esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --outfile=dist/extension.cjs --watch",
+    "package": "npm run build && mkdir -p ../releases && vsce package --no-dependencies --allow-missing-repository --out ../releases/gemini-web-vscode.vsix"
+  },
+  "dependencies": {
+    "@gemini-vscode/core": "*",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.104.0",
+    "@types/ws": "^8.5.0",
+    "@vscode/vsce": "^3.0.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.7.0"
+  },
+  "contributes": {
+    "languageModelChatProviders": [
+      {
+        "vendor": "geminiweb",
+        "displayName": "Gemini Web"
+      }
+    ],
+    "authentication": [
+      {
+        "id": "geminiweb",
+        "label": "Gemini Web (unofficial)"
+      }
+    ],
+    "commands": [
+      {
+        "command": "geminiWeb.signInBrowser",
+        "title": "Gemini Web: Sign in with Browser"
+      },
+      {
+        "command": "geminiWeb.pasteCookies",
+        "title": "Gemini Web: Paste Session Cookies"
+      },
+      {
+        "command": "geminiWeb.setApiKey",
+        "title": "Gemini Web: Set Gemini API Key"
+      },
+      {
+        "command": "geminiWeb.clearApiKey",
+        "title": "Gemini Web: Clear Gemini API Key"
+      },
+      {
+        "command": "geminiWeb.signOut",
+        "title": "Gemini Web: Sign Out"
+      },
+      {
+        "command": "geminiWeb.testConnection",
+        "title": "Gemini Web: Test Connection"
+      },
+      {
+        "command": "geminiWeb.showPairingToken",
+        "title": "Gemini Web: Show Browser Pairing Token"
+      },
+      {
+        "command": "geminiWeb.openWeb",
+        "title": "Gemini Web: Open gemini.google.com"
+      }
+    ],
+    "configuration": {
+      "title": "Gemini Web",
+      "properties": {
+        "geminiWeb.transport": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "direct",
+            "relay"
+          ],
+          "default": "auto",
+          "description": "Web transport. auto: browser relay when the Chrome extension is connected, otherwise direct with synced cookies. relay: always run requests in Chrome. direct: call gemini.google.com from VS Code with the synced cookies."
+        },
+        "geminiWeb.port": {
+          "type": "number",
+          "default": 47831,
+          "minimum": 1024,
+          "maximum": 65535,
+          "description": "Preferred loopback port for the pairing server. Falls back to the next ports if busy; the Chrome extension auto-detects them."
+        },
+        "geminiWeb.hl": {
+          "type": "string",
+          "default": "",
+          "description": "Language sent to Gemini (e.g. en, ko). Empty uses the account language from the web session."
+        },
+        "geminiWeb.maxTranscriptChars": {
+          "type": "number",
+          "default": 120000,
+          "minimum": 8000,
+          "description": "Maximum characters of flattened chat history sent in one web request. Older turns are dropped."
+        }
+      }
+    }
+  }
+}
