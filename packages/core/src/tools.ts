@@ -460,7 +460,7 @@ function renderCatalogEntry(
   const about = shortText(rawAbout, maxDescriptionChars);
   const shellHint =
     shell?.name === entry.name
-      ? "\nYou can also write it as a command block:\n```bash\n<command>\n```"
+      ? "\nFor real shell commands only (not reading/editing workspace files):\n```bash\n<command>\n```"
       : "";
   return `${entry.name}: ${about}\nInput schema (JSON): ${schemaText(entry, maxSchemaChars)}${shellHint}`;
 }
@@ -613,7 +613,7 @@ export function buildToolProtocolInstructions(
       "If `task_complete` is available, never finish a completed task with plain text alone."
     : "When the task is complete, or you can already answer, tell me in plain text instead of sending a block.";
   const shellRule = shell?.name
-    ? " For a command in my terminal, a ```bash or ```powershell block with the raw command as its body is enough."
+    ? " Use a ```bash or ```powershell block only for real commands (build, test, git, system), not for reading, searching or editing workspace files: when a dedicated file/read/search/edit tool is listed below, use that tool instead (avoid cat/grep/sed/echo redirection)."
     : "";
   return [
     "Before the task, a note on how we'll work: I'd like you to guide me through this from my editor, one step at a time. " +
@@ -627,6 +627,7 @@ export function buildToolProtocolInstructions(
     "A few things that help:\n" +
       "- Send at most one block per reply, and put it last: I can only run that one, and anything after it is ignored. You'll want to see its output before the next step.\n" +
       "- Put exact file paths in tool inputs: copy them from the conversation or the workspace root. Don't wrap paths in markdown links, and don't write placeholders like [invalid URL].\n" +
+      "- Prefer dedicated read/search/edit tools for files inside my workspace over terminal commands; use workspace-relative paths with them.\n" +
       "- If a block comes back with an error, read it and try something different rather than the same thing again.\n" +
       (hasEditTools
         ? "- If you need to write a long file, write it in parts: create it with the first part, then add the rest in later replies. A single reply can be cut off if it is very long.\n"

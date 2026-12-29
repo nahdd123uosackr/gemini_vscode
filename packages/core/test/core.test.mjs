@@ -1075,6 +1075,8 @@ test("tool protocol mentions shell blocks and long writes, and caps the catalog"
   const instructions = buildToolProtocolInstructions(catalog);
   assert.ok(instructions.includes("```bash"));
   assert.ok(instructions.includes("write it in parts"));
+  assert.ok(instructions.includes("not for reading, searching or editing workspace files"));
+  assert.ok(instructions.includes("Prefer dedicated read/search/edit tools"));
 });
 
 test("flattenTranscript pins the current request and condenses old/duplicate tool results", () => {

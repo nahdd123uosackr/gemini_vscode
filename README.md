@@ -186,6 +186,7 @@ v0.10.3은 M365 Copilot의 컨텍스트 절약 방식을 독자 구현해 적용
   비례 확대되며 최대 750,000자입니다.
 - **1173 오류**: 4회씩 줄이며 재시도하지 않고, 도구 설명을 더 압축한 단문 예산으로 **한 번만**
   재시도합니다. 성공하면 해당 세션은 계속 단문 예산을 사용합니다.
+- **파일 도구 우선(v0.10.4)**: 워크스페이스 안의 파일 읽기·검색·편집은 `cat`/`grep`/`sed` 같은 터미널 명령보다 전용 파일 도구를 먼저 쓰도록 프롬프트를 명시하고, 터미널 블록은 빌드·테스트·git 등 실제 명령에만 사용하도록 안내합니다.
 - **기타 상한**: 프로젝트 자동 컨텍스트 8,000자(맵 ~2,000자, 검색 6건/40줄, 쿼리 1,500자),
   리뷰 40,000자·diff 8,000자·findings 25개, 편집기 코드 16,000자, 터미널 원본 64,000자/모델 전달
   12,000자, 웹 검색 답변 8,000자·출처 12개, 서브에이전트 보고서 20,000자.
@@ -258,3 +259,5 @@ and 8,000 characters with compact schemas and editor/duplicate de-duplication (c
 12k message / 12k newest-tool-result limits scaled from `geminiWeb.models.maxInputTokens`
 (128k default), and error 1173 retries once with the short prompt and remembers short mode.
 Project context, review/diff, editor, terminal, web-search and sub-agent outputs are also bounded.
+v0.10.4 additionally tells the model to prefer dedicated read/search/edit file tools over shell commands
+(`cat`, `grep`, `sed`, redirection) for workspace files, reserving terminal blocks for real commands.
