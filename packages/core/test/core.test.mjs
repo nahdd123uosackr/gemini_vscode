@@ -24,6 +24,9 @@ import {
   buildToolCatalog,
   buildToolProtocolInstructions,
   buildToolProtocolReminder,
+  collectPathCandidates,
+  normalizeFileLinks,
+  repairToolCallPaths,
   ToolCallDecoder,
   streamGeminiWeb,
 } from "../dist/index.js";
@@ -356,6 +359,90 @@ test("flattenTranscript labels multi-turn history and caps size", () => {
     40,
   );
   assert.ok(capped.length <= 40 + 40);
+});
+
+test("normalizeFileLinks decodes file:// attachments into plain paths", () => {
+  const text =
+    "[line-design-system.md](file:///home/corp/%EB%8B%A4%EC%9A%B4%EB%A1%9C%EB%93%9C/line-design-system.md) " +
+    "https://eugenecorp.co.kr/ 확인";
+  assert.equal(
+    normalizeFileLinks(text),
+    "/home/corp/다운로드/line-design-system.md https://eugenecorp.co.kr/ 확인",
+  );
+  assert.equal(
+    normalizeFileLinks("see file:///tmp/hello%20world.md."),
+    "see /tmp/hello world.md.",
+  );
+  assert.equal(normalizeFileLinks("[a](file:///C:/Users/me/a%20b.txt)"), "C:/Users/me/a b.txt");
+  assert.equal(
+    normalizeFileLinks("[site](https://example.com/a%20b)"),
+    "[site](https://example.com/a%20b)",
+  );
+});
+
+test("flattenTranscript sends plain attachment paths instead of file:// links", () => {
+  const out = flattenTranscript([
+    {
+      role: "user",
+      text: "[line-design-system.md](file:///home/corp/%EB%8B%A4%EC%9A%B4%EB%A1%9C%EB%93%9C/line-design-system.md) 수정해봐",
+    },
+  ]);
+  assert.ok(out.includes("/home/corp/다운로드/line-design-system.md"));
+  assert.ok(!out.includes("file://"));
+});
+
+test("repairToolCallPaths restores [invalid URL] paths from the conversation", () => {
+  const messages = [
+    {
+      role: "user",
+      text: "[line-design-system.md](file:///home/corp/%EB%8B%A4%EC%9A%B4%EB%A1%9C%EB%93%9C/line-design-system.md) 수정해봐",
+    },
+  ];
+  const candidates = collectPathCandidates(messages);
+  assert.ok(candidates.includes("/home/corp/다운로드/line-design-system.md"));
+
+  const repaired = repairToolCallPaths(
+    { path: "/home/corp/다운로드/line-design-[invalid URL]" },
+    candidates,
+  );
+  assert.deepEqual(repaired.input, { path: "/home/corp/다운로드/line-design-system.md" });
+  assert.equal(repaired.repairs.length, 1);
+  assert.equal(repaired.repairs[0].field, "path");
+
+  const nested = repairToolCallPaths(
+    {
+      edits: [
+        { path: "/home/corp/다운로드/line-design-[invalid URL]", oldText: "x" },
+        { path: "file:///home/corp/%EB%8B%A4%EC%9A%B4%EB%A1%9C%EB%93%9C/line-design-system.md" },
+      ],
+    },
+    candidates,
+  );
+  assert.deepEqual(nested.input, {
+    edits: [
+      { path: "/home/corp/다운로드/line-design-system.md", oldText: "x" },
+      { path: "/home/corp/다운로드/line-design-system.md" },
+    ],
+  });
+
+  const content = repairToolCallPaths(
+    {
+      file_text: "keep [invalid URL]",
+      path: "/home/corp/다운로드/line-design-[invalid URL]",
+    },
+    candidates,
+  );
+  assert.equal(content.input.file_text, "keep [invalid URL]");
+  assert.equal(content.input.path, "/home/corp/다운로드/line-design-system.md");
+
+  const unknown = repairToolCallPaths({ path: "/tmp/[invalid URL]" }, []);
+  assert.deepEqual(unknown.input, { path: "/tmp/[invalid URL]" });
+  assert.equal(unknown.repairs.length, 0);
+
+  const instructions = buildToolProtocolInstructions(
+    buildToolCatalog([{ name: "view", inputSchema: { type: "object", properties: { path: { type: "string" } } } }]),
+  );
+  assert.ok(instructions.includes("[invalid URL]"));
 });
 
 test("parseApiSseLine extracts text deltas", () => {

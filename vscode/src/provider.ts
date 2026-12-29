@@ -5,12 +5,14 @@ import {
   buildToolCatalog,
   buildToolProtocolInstructions,
   buildToolProtocolReminder,
+  collectPathCandidates,
   describeApiModel,
   describeWebModel,
   findApiModel,
   findWebModel,
   flattenTranscript,
   GeminiWebError,
+  repairToolCallPaths,
   streamGeminiApi,
   streamGeminiWeb,
   ToolCallDecoder,
@@ -198,6 +200,8 @@ export class GeminiChatProvider
     const debugLog = (message: string): void => {
       if (debug) this.log(message);
     };
+    const chatMessages = toChatMessages(messages);
+    const pathCandidates = collectPathCandidates(chatMessages);
     let textChars = 0;
     let responseText = "";
     let thoughtsChars = 0;
@@ -255,6 +259,13 @@ export class GeminiChatProvider
       (call) => {
         toolCallEmitted = true;
         closeThinking();
+        const repaired = repairToolCallPaths(call.input, pathCandidates);
+        if (repaired.repairs.length > 0) {
+          for (const repair of repaired.repairs) {
+            debugLog(`tool path repaired (${repair.field}): ${repair.before} -> ${repair.after}`);
+          }
+          call.input = repaired.input;
+        }
         debugLog(`tool call: ${call.name} ${JSON.stringify(call.input).slice(0, 200)}`);
         this.log(`Tool call requested: ${call.name}`);
         progress.report(
@@ -281,7 +292,7 @@ export class GeminiChatProvider
       outcome = await runGeminiTurn(
         { store: this.store, server: this.server },
         model.id,
-        toChatMessages(messages),
+        chatMessages,
         callbacks,
         toolContext,
       );

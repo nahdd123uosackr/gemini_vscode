@@ -3,6 +3,8 @@
 // history as a plain transcript (with a hard cap), and `toApiContents` builds
 // the structured payload for the official API-key transport.
 
+import { normalizeFileLinks } from "./paths.js";
+
 export type ChatRole = "system" | "user" | "assistant";
 
 export interface ChatMessageLike {
@@ -36,7 +38,10 @@ function messageHasContent(message: ChatMessageLike): boolean {
 
 function renderTurnText(message: ChatMessageLike): string {
   const sections: string[] = [];
-  if (message.text.trim()) sections.push(message.text.trim());
+  // User messages from VS Code/agent hosts can carry file attachments as
+  // Markdown links to file:// URIs; send plain decoded paths instead.
+  const text = message.role === "user" ? normalizeFileLinks(message.text) : message.text;
+  if (text.trim()) sections.push(text.trim());
   for (const call of message.toolCalls ?? []) sections.push(toolCallLine(call));
   for (const result of message.toolResults ?? []) sections.push(toolResultBlock(result));
   return sections.join("\n\n");
