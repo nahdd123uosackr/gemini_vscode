@@ -61,35 +61,50 @@ export function flattenTranscript(
     .filter((m) => m.role === "system" && m.text.trim())
     .map((m) => m.text.trim())
     .join("\n\n");
+  const systemBlock = system ? `System instructions:\n${system}\n\n` : "";
   const turns = messages.filter((m) => m.role !== "system" && messageHasContent(m));
 
-  let prompt: string;
+  let body: string;
   if (turns.length <= 1) {
-    prompt = turns[0] ? renderTurnText(turns[0]) : "";
-    if (system) {
-      prompt = `System instructions:\n${system}\n\n${prompt}`;
+    body = turns[0] ? renderTurnText(turns[0]) : "";
+  } else {
+    const lines: string[] = [
+      "Continue this conversation. Answer the last user message:",
+      "",
+    ];
+    for (const turn of turns) {
+      lines.push(`${ROLE_LABEL[turn.role]}: ${renderTurnText(turn)}`, "");
     }
-    return clamp(prompt, maxChars);
+    lines.push("Assistant:");
+    body = lines.join("\n");
   }
-
-  const lines: string[] = [];
-  if (system) lines.push(`System instructions:\n${system}`, "");
-  lines.push(
-    "Continue this conversation. Answer the last user message:",
-    "",
-  );
-  for (const turn of turns) {
-    lines.push(`${ROLE_LABEL[turn.role]}: ${renderTurnText(turn)}`, "");
-  }
-  lines.push("Assistant:");
-  prompt = lines.join("\n");
-  return clamp(prompt, maxChars);
+  return clampPrompt(systemBlock, body, maxChars);
 }
 
-/** Keep the tail: the newest turns matter most when the cap bites. */
-function clamp(prompt: string, maxChars: number): string {
-  if (prompt.length <= maxChars) return prompt;
-  return `[Earlier conversation omitted]\n${prompt.slice(-maxChars)}`;
+const OMITTED_NOTE = "[Earlier conversation omitted]\n";
+
+/**
+ * Keep the system/tool protocol at the head and the newest turns at the tail.
+ * Slicing the whole prompt from the tail would drop the system block first,
+ * leaving the model without its tool instructions on long chats.
+ */
+function clampPrompt(systemBlock: string, body: string, maxChars: number): string {
+  if (systemBlock.length + body.length <= maxChars) return systemBlock + body;
+  const reserveSystem = Math.min(systemBlock.length, Math.floor(maxChars / 2));
+  const bodyBudget = Math.min(
+    body.length,
+    Math.max(maxChars - reserveSystem - OMITTED_NOTE.length, Math.floor(maxChars / 3)),
+  );
+  const systemBudget = Math.max(0, maxChars - bodyBudget - OMITTED_NOTE.length);
+  let system = systemBlock;
+  if (system.length > systemBudget) {
+    system =
+      systemBudget > 40 ? `${system.slice(0, systemBudget - 24)}\n… (truncated)\n\n` : "";
+  }
+  const room = Math.max(0, maxChars - system.length - OMITTED_NOTE.length);
+  const kept = body.slice(-room);
+  const omitted = kept.length < body.length ? OMITTED_NOTE : "";
+  return `${system}${omitted}${kept}`;
 }
 
 export interface ApiContents {

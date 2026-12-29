@@ -47,7 +47,7 @@ export function buildToolCatalog(
   return { entries, callable: new Set(entries.map((e) => e.name)) };
 }
 
-function schemaText(entry: ToolCatalogEntry): string {
+function schemaText(entry: ToolCatalogEntry, maxChars: number): string {
   if (entry.inputSchema === undefined) return "{}";
   let text: string;
   try {
@@ -55,10 +55,16 @@ function schemaText(entry: ToolCatalogEntry): string {
   } catch {
     return "{}";
   }
-  if (text.length > MAX_SCHEMA_CHARS) {
-    text = `${text.slice(0, MAX_SCHEMA_CHARS)}… (schema truncated)`;
+  if (text.length > maxChars) {
+    text = `${text.slice(0, maxChars)}… (schema truncated)`;
   }
   return text;
+}
+
+/** Budgets for the tool section; retries tighten them when a prompt is too large. */
+export interface ToolPromptLimits {
+  maxSchemaChars?: number;
+  maxDescriptionChars?: number;
 }
 
 /**
@@ -68,12 +74,21 @@ function schemaText(entry: ToolCatalogEntry): string {
  * against the model's own system prompt and rejected (models then claim
  * they have no access). Keep it plain: no capitals, no "never".
  */
-export function buildToolProtocolInstructions(catalog: ToolCatalog): string {
+export function buildToolProtocolInstructions(
+  catalog: ToolCatalog,
+  limits: ToolPromptLimits = {},
+): string {
   if (catalog.entries.length === 0) return "";
+  const maxSchemaChars = limits.maxSchemaChars ?? MAX_SCHEMA_CHARS;
+  const maxDescriptionChars = limits.maxDescriptionChars ?? Number.POSITIVE_INFINITY;
   const rendered = catalog.entries
     .map((entry) => {
-      const about = entry.description || "No description provided.";
-      return `${entry.name}: ${about}\nInput schema (JSON): ${schemaText(entry)}`;
+      const rawAbout = entry.description || "No description provided.";
+      const about =
+        rawAbout.length > maxDescriptionChars
+          ? `${rawAbout.slice(0, maxDescriptionChars)}…`
+          : rawAbout;
+      return `${entry.name}: ${about}\nInput schema (JSON): ${schemaText(entry, maxSchemaChars)}`;
     })
     .join("\n\n");
   return [

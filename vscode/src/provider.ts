@@ -208,9 +208,19 @@ export class GeminiChatProvider
     const catalog: ToolCatalog = buildToolCatalog(options.tools);
     const toolsRequired =
       options.toolMode === vscode.LanguageModelChatToolMode.Required;
-    const toolContext = {
+    const toolContext: TurnToolContext = {
       instructions: buildToolProtocolInstructions(catalog),
       reminder: buildToolProtocolReminder(catalog, toolsRequired),
+      shrink: (level: number) => {
+        const limits =
+          level <= 1
+            ? { maxSchemaChars: 800, maxDescriptionChars: 300 }
+            : { maxSchemaChars: 250, maxDescriptionChars: 120 };
+        return {
+          instructions: buildToolProtocolInstructions(catalog, limits),
+          reminder: buildToolProtocolReminder(catalog, toolsRequired),
+        };
+      },
     };
     debugLog(
       `chat request: model=${model.id} messages=${messages.length} ` +
@@ -336,6 +346,13 @@ export interface TurnCallbacks {
   signal: AbortSignal;
 }
 
+export interface TurnToolContext {
+  instructions: string;
+  reminder: string;
+  /** Compact the tool protocol further when a prompt is rejected as too large. */
+  shrink?: (level: number) => { instructions: string; reminder: string };
+}
+
 /**
  * One Gemini turn (API-key, relay, or direct web) shared by the chat-model
  * provider and the task-session provider. Returns transport diagnostics and,
@@ -346,17 +363,21 @@ export async function runGeminiTurn(
   modelId: string,
   baseMessages: readonly ChatMessageLike[],
   callbacks: TurnCallbacks,
-  toolContext?: { instructions: string; reminder: string },
+  toolContext?: TurnToolContext,
 ): Promise<TurnOutcome> {
-  const chatMessages: ChatMessageLike[] = toolContext?.instructions
-    ? [
-        { role: "system", text: toolContext.instructions },
-        ...baseMessages,
-        ...(toolContext.reminder
-          ? [{ role: "user" as const, text: toolContext.reminder }]
-          : []),
-      ]
-    : [...baseMessages];
+  const withToolContext = (
+    context: TurnToolContext | undefined,
+  ): ChatMessageLike[] =>
+    context?.instructions
+      ? [
+          { role: "system", text: context.instructions },
+          ...baseMessages,
+          ...(context.reminder
+            ? [{ role: "user" as const, text: context.reminder }]
+            : []),
+        ]
+      : [...baseMessages];
+  const chatMessages = withToolContext(toolContext);
   const apiModel = findApiModel(modelId);
   if (apiModel) {
     const promptChars = chatMessages.reduce((sum, m) => sum + m.text.length, 0);
@@ -386,12 +407,12 @@ export async function runGeminiTurn(
       : "direct";
 
   // Error 1173 rejects the prompt before generation when it exceeds the
-  // model's context in tokens (chars are a poor proxy, especially for
-  // CJK text). Retry with a halved transcript cap while nothing was
-  // emitted yet. The cookies error stays outside the retry: it is a
+  // model's limit (chars are a poor proxy, especially for CJK text). Retry
+  // with a halved transcript cap and a compacted tool catalog while nothing
+  // was emitted yet. The cookies error stays outside the retry: it is a
   // configuration problem, not a size problem.
   const caps: number[] = [];
-  for (let cap = configuredCap; cap >= 8_000 && caps.length < 3; cap = Math.floor(cap / 2)) {
+  for (let cap = configuredCap; cap >= 4_000 && caps.length < 5; cap = Math.floor(cap / 2)) {
     caps.push(cap);
   }
   if (caps.length === 0) caps.push(configuredCap);
@@ -408,9 +429,12 @@ export async function runGeminiTurn(
 
   for (let attempt = 0; attempt < caps.length; attempt++) {
     const cap = caps[attempt];
-    const prompt = flattenTranscript(chatMessages, cap);
+    const context =
+      attempt === 0 ? toolContext : (toolContext?.shrink?.(attempt) ?? toolContext);
+    const prompt = flattenTranscript(withToolContext(context), cap);
     callbacks.onLog?.(
       `dispatch: transport=${usedTransport} model=${webModel.id} prompt=${prompt.length} chars` +
+        ` system=${context?.instructions.length ?? 0}` +
         (attempt > 0 ? ` (retry ${attempt} with cap ${cap})` : ""),
     );
     let emitted = false;
@@ -459,10 +483,16 @@ export async function runGeminiTurn(
         rid: result.rid || undefined,
       };
     } catch (error) {
-      const tooLarge = error instanceof GeminiWebError && error.code === 1173;
+      // Older browser companions drop the numeric code on the relay, so also
+      // recognize the 1173 text in the error message.
+      const message = error instanceof Error ? error.message : String(error ?? "");
+      const tooLarge =
+        (error instanceof GeminiWebError && error.code === 1173) ||
+        message.includes("(1173)") ||
+        message.includes("error 1173");
       if (!tooLarge || emitted || attempt === caps.length - 1) throw error;
       callbacks.onLog?.(
-        `Gemini error 1173 (prompt too large) at cap ${cap} chars; retrying shorter`,
+        `Gemini error 1173 at cap ${cap} chars (prompt ${prompt.length}); retrying shorter`,
       );
     }
   }

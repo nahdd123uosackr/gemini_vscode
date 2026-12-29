@@ -425,3 +425,38 @@ test("flattenTranscript renders tool calls and results, keeps tool-only turns", 
   assert.ok(out.includes('<tool_response name="read_file">'));
   assert.ok(out.includes("export const x = 1;"));
 });
+
+test("flattenTranscript keeps the system protocol while trimming long history", () => {
+  const out = flattenTranscript(
+    [
+      { role: "system", text: "SYSTEM RULES" },
+      { role: "user", text: "a".repeat(500) },
+      { role: "assistant", text: "b".repeat(500) },
+      { role: "user", text: "LATEST QUESTION" },
+    ],
+    700,
+  );
+  assert.ok(out.startsWith("System instructions:\nSYSTEM RULES"));
+  assert.ok(out.includes("LATEST QUESTION"));
+  assert.ok(out.includes("[Earlier conversation omitted]"));
+  assert.ok(out.length <= 700);
+});
+
+test("buildToolProtocolInstructions honors compact retry limits", () => {
+  const catalog = buildToolCatalog([
+    {
+      name: "huge_tool",
+      description: "D".repeat(2_000),
+      inputSchema: { type: "object", description: "S".repeat(5_000) },
+    },
+  ]);
+  const full = buildToolProtocolInstructions(catalog);
+  const compact = buildToolProtocolInstructions(catalog, {
+    maxSchemaChars: 300,
+    maxDescriptionChars: 120,
+  });
+  assert.ok(full.includes("D".repeat(500)));
+  assert.ok(!compact.includes("D".repeat(500)));
+  assert.ok(compact.length < full.length / 4);
+  assert.ok(compact.includes("huge_tool"));
+});

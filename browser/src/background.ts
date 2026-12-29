@@ -238,7 +238,11 @@ async function runGenerate(input: {
       const { done, value } = await reader.read();
       if (done) break;
       for (const event of extractEvents(parser.feed(decoder.decode(value, { stream: true })))) {
-        if (event.errorCode) throw new Error(messageForErrorCode(event.errorCode));
+        if (event.errorCode) {
+          throw new GeminiWebError(messageForErrorCode(event.errorCode), {
+            code: event.errorCode,
+          });
+        }
         if (event.cid) cid = event.cid;
         if (event.rid) rid = event.rid;
         const first = event.candidates[0];
