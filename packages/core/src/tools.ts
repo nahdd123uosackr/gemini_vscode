@@ -16,6 +16,10 @@ export interface ToolCatalogEntry {
   name: string;
   description: string;
   inputSchema?: unknown;
+  /** Where the tool came from: our own gemini_* workspace tool or the editor/host. */
+  origin?: "gemini" | "editor";
+  /** Coarse capability used for prioritizing and de-duplicating tool descriptions. */
+  capability?: string;
 }
 
 export interface ToolParameterSpec {
@@ -49,11 +53,51 @@ export interface ToolCatalog {
   /** Every tool name offered by the host (even if omitted from the prompt). */
   callable: Set<string>;
   fenced: FencedCallConfig;
+  /** Names that remain callable but were left out of the prompt (duplicate, cap, budget). */
+  omitted: string[];
 }
 
-const MAX_TOOLS = 30;
-const MAX_SCHEMA_CHARS = 3_000;
-const MAX_DESCRIPTION_CHARS = 500;
+export type ToolDuplicatePolicy = "preferEditor" | "preferGemini" | "both";
+
+export interface ToolCatalogOptions {
+  /** Maximum number of tools described in the prompt (M365-style default 20). */
+  maxTools?: number;
+  /** Maximum characters of rendered tool descriptions per request (default 8,000). */
+  maxCatalogChars?: number;
+  /** Whether host/editor tools may be advertised (default true). */
+  includeEditorTools?: boolean;
+  /** What to advertise when our tool and an editor tool do the same job. */
+  duplicates?: ToolDuplicatePolicy;
+}
+
+const DEFAULT_MAX_TOOLS = 20;
+const MAX_TOOLS_LIMIT = 200;
+const DEFAULT_MAX_CATALOG_CHARS = 8_000;
+const MIN_CATALOG_CHARS = 500;
+const MAX_CATALOG_CHARS = 64_000;
+const MAX_SCHEMA_CHARS = 800;
+const MAX_DESCRIPTION_CHARS = 320;
+const MAX_PARAM_DESCRIPTION_CHARS = 90;
+const MAX_SCHEMA_PARAMS = 12;
+const MAX_ENUM_VALUES = 8;
+const GEMINI_CAPABILITIES: Record<string, string> = {
+  gemini_list_files: "list",
+  gemini_search_text: "search",
+  gemini_search_project: "search",
+  gemini_read_file: "read",
+  gemini_apply_edits: "edit",
+  gemini_get_diagnostics: "diagnostics",
+  gemini_git_info: "git",
+  gemini_generate_commit_message: "git",
+  gemini_git_commit: "git",
+  gemini_run_command: "terminal",
+  gemini_last_terminal_command: "terminal",
+  gemini_project_map: "map",
+  gemini_web_search: "web",
+  gemini_spawn_agents: "agents",
+};
+const BASIC_CAPABILITIES = ["read", "list", "search", "edit", "terminal", "diagnostics"] as const;
+const NO_DEDUPE_CAPABILITIES = new Set(["agents", "other"]);
 const TOOL_MARKER = "<gemini_tool_call>";
 const MARKER_OPEN_RE = /<{1,3}[ \t]*gemini_tool_call[ \t]*>/i;
 const MAX_SHELL_PREAMBLE_CHARS = 200;
@@ -184,19 +228,257 @@ function shellOf(entries: readonly ToolCatalogEntry[]): FencedShellSpec | undefi
   return undefined;
 }
 
-function toolPriority(name: string): number {
-  if (name === "task_complete") return 1000;
-  if (/^gemini_/i.test(name)) return 700;
-  if (/^(view|read_file|read|bash|sh|shell|terminal|run_in_terminal|edit|replace|create|write|grep|glob|ls|list|task|todo|browser|web|fetch)/i.test(name)) {
-    return 500;
+function classifyCapability(entry: ToolCatalogEntry): string {
+  if (GEMINI_CAPABILITIES[entry.name]) return GEMINI_CAPABILITIES[entry.name]!;
+  if (entry.name === "task_complete") return "control";
+  const n = normalizeName(entry.name);
+  if (/terminal|runshell|bash|shell|exec|command|powershell|cmd/.test(n)) return "terminal";
+  if (/diagnostic|problems/.test(n)) return "diagnostics";
+  if (/applypatch|editfiles|editfile|writefile|createfile|edit|replace|patch|write|create/.test(n)) {
+    return "edit";
+  }
+  if (/readfile|viewfile|openfile|read/.test(n)) return "read";
+  if (/findfiles|listdirectory|listfiles|listdir|listtree|glob|ls/.test(n)) return "list";
+  if (/findtext|search|grep|find/.test(n)) return "search";
+  if (/git|commit|diff/.test(n)) return "git";
+  if (/web|fetch|browser|url/.test(n)) return "web";
+  if (/subagent|spawn|agent/.test(n)) return "agents";
+  if (/projectmap|outline|symbols/.test(n)) return "map";
+  return "other";
+}
+
+function toolPriority(entry: ToolCatalogEntry): number {
+  if (entry.name === "gemini_spawn_agents") return 1200;
+  if (entry.name === "task_complete") return 1100;
+  if (entry.capability && (BASIC_CAPABILITIES as readonly string[]).includes(entry.capability)) {
+    return 800;
+  }
+  if (entry.origin === "gemini") return 700;
+  if (/^(view|read_file|read|bash|sh|shell|terminal|run_in_terminal|edit|replace|create|write|grep|glob|ls|list|task|todo|browser|web|fetch)/i.test(entry.name)) {
+    return 600;
   }
   return 100;
 }
 
-/** Normalize VS Code's offered tools into the catalog the model sees. */
+function clamp(value: number | undefined, min: number, max: number, fallback: number): number {
+  const number = typeof value === "number" && Number.isFinite(value) ? value : fallback;
+  return Math.max(min, Math.min(max, Math.round(number)));
+}
+
+/** Collapse whitespace and clip a prompt string, keeping one trailing ellipsis marker. */
+function shortText(text: string, maxChars: number): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (maxChars <= 0) return "";
+  if (clean.length <= maxChars) return clean;
+  if (maxChars === 1) return "…";
+  return `${clean.slice(0, maxChars - 1).trimEnd()}…`;
+}
+
+function compactEnum(values: readonly unknown[], maxEnumValues: number): unknown[] {
+  return values.slice(0, maxEnumValues).map((value): unknown => {
+    if (typeof value === "string") return shortText(value, 32);
+    if (typeof value === "number" || typeof value === "boolean") return value;
+    return shortText(JSON.stringify(value), 32);
+  });
+}
+
+function schemaType(raw: Record<string, unknown>): string | undefined {
+  if (typeof raw.type === "string") return raw.type;
+  if (Array.isArray(raw.type)) {
+    const found = raw.type.find((value) => typeof value === "string" && value !== "null");
+    if (typeof found === "string") return found;
+  }
+  if (raw.properties) return "object";
+  if (raw.items) return "array";
+  if (Array.isArray(raw.enum)) return "string";
+  return undefined;
+}
+
+function compactProperty(
+  raw: unknown,
+  depth: number,
+  maxParamDescriptionChars: number,
+  maxParams: number,
+  maxEnumValues: number,
+): Record<string, unknown> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const obj = raw as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  const type = schemaType(obj);
+  if (type) out.type = type;
+  if (Array.isArray(obj.enum) && obj.enum.length > 0) {
+    out.enum = compactEnum(obj.enum, maxEnumValues);
+  }
+  if (typeof obj.description === "string" && obj.description.trim()) {
+    out.description = shortText(obj.description, maxParamDescriptionChars);
+  }
+  if (depth < 2 && obj.properties && typeof obj.properties === "object" && !Array.isArray(obj.properties)) {
+    const props: Record<string, unknown> = {};
+    for (const [name, value] of Object.entries(obj.properties as Record<string, unknown>).slice(0, maxParams)) {
+      props[name] = compactProperty(value, depth + 1, maxParamDescriptionChars, maxParams, maxEnumValues);
+    }
+    if (Object.keys(props).length > 0) {
+      out.properties = props;
+      if (Array.isArray(obj.required)) {
+        const required = obj.required.filter((name): name is string => typeof name === "string" && name in props);
+        if (required.length > 0) out.required = required;
+      }
+    }
+  }
+  if (depth < 2 && obj.items !== undefined) {
+    const items = compactProperty(obj.items, depth + 1, maxParamDescriptionChars, maxParams, maxEnumValues);
+    if (Object.keys(items).length > 0) out.items = items;
+  }
+  return out;
+}
+
+function buildCompactSchema(
+  entry: ToolCatalogEntry,
+  maxParamDescriptionChars: number,
+  maxParams: number,
+  maxEnumValues: number,
+): string {
+  if (entry.inputSchema === undefined) return '{"type":"object"}';
+  let compact: Record<string, unknown> = { type: "object" };
+  try {
+    const schema = entry.inputSchema;
+    if (schema && typeof schema === "object" && !Array.isArray(schema)) {
+      const obj = schema as Record<string, unknown>;
+      compact = {};
+      const type = schemaType(obj) ?? "object";
+      compact.type = type;
+      if (Array.isArray(obj.enum) && obj.enum.length > 0 && maxEnumValues > 0) {
+        compact.enum = compactEnum(obj.enum, maxEnumValues);
+      }
+      if (obj.properties && typeof obj.properties === "object" && !Array.isArray(obj.properties)) {
+        const entries = Object.entries(obj.properties as Record<string, unknown>);
+        const requiredSet = new Set(
+          Array.isArray(obj.required)
+            ? obj.required.filter((name): name is string => typeof name === "string")
+            : [],
+        );
+        const ordered = [
+          ...entries.filter(([name]) => requiredSet.has(name)),
+          ...entries.filter(([name]) => !requiredSet.has(name)),
+        ].slice(0, Math.max(1, maxParams));
+        const props: Record<string, unknown> = {};
+        for (const [name, value] of ordered) {
+          props[name] = compactProperty(
+            value,
+            1,
+            maxParamDescriptionChars,
+            Math.max(1, maxParams),
+            maxEnumValues,
+          );
+        }
+        if (Object.keys(props).length > 0) {
+          compact.properties = props;
+          if (Array.isArray(obj.required)) {
+            const required = obj.required.filter(
+              (name): name is string => typeof name === "string" && name in props,
+            );
+            if (required.length > 0) compact.required = required;
+          }
+        }
+      }
+      if (obj.items !== undefined) {
+        const items = compactProperty(
+          obj.items,
+          1,
+          maxParamDescriptionChars,
+          Math.max(1, maxParams),
+          maxEnumValues,
+        );
+        if (Object.keys(items).length > 0) compact.items = items;
+      }
+    }
+  } catch {
+    return '{"type":"object"}';
+  }
+  try {
+    return JSON.stringify(compact);
+  } catch {
+    return '{"type":"object"}';
+  }
+}
+
+/**
+ * Minified schema with bounded parameters/descriptions/enums. If the result
+ * would exceed maxChars, degrade progressively (fewer enums, shorter
+ * descriptions, fewer params) so the model always receives valid JSON.
+ */
+function schemaText(
+  entry: ToolCatalogEntry,
+  maxChars: number,
+  maxParamDescriptionChars = MAX_PARAM_DESCRIPTION_CHARS,
+  maxParams = MAX_SCHEMA_PARAMS,
+  maxEnumValues = MAX_ENUM_VALUES,
+): string {
+  const params = Math.max(1, Math.min(maxParams, MAX_SCHEMA_PARAMS));
+  const desc = Math.max(0, maxParamDescriptionChars);
+  const enums = Math.max(0, Math.min(maxEnumValues, MAX_ENUM_VALUES));
+  const attempts: Array<[number, number, number]> = [
+    [desc, params, enums],
+    [desc, params, Math.min(enums, 3)],
+    [Math.min(desc, 40), params, Math.min(enums, 2)],
+    [Math.min(desc, 30), Math.min(params, 8), 0],
+    [0, Math.min(params, 6), 0],
+    [0, Math.min(params, 4), 0],
+    [0, Math.min(params, 2), 0],
+    [0, 1, 0],
+  ];
+  const seen = new Set<string>();
+  let fallback = '{"type":"object"}';
+  for (const [attemptDesc, attemptParams, attemptEnums] of attempts) {
+    const key = `${attemptDesc}:${attemptParams}:${attemptEnums}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const text = buildCompactSchema(entry, attemptDesc, attemptParams, attemptEnums);
+    if (maxChars <= 0) return text;
+    if (text.length <= maxChars) return text;
+    if (tryParseJson(text)) fallback = text;
+  }
+  return fallback;
+}
+
+function tryParseJson(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function renderCatalogEntry(
+  entry: ToolCatalogEntry,
+  shell: FencedShellSpec | undefined,
+  maxSchemaChars: number,
+  maxDescriptionChars: number,
+): string {
+  const rawAbout = entry.description || "No description provided.";
+  const about = shortText(rawAbout, maxDescriptionChars);
+  const shellHint =
+    shell?.name === entry.name
+      ? "\nYou can also write it as a command block:\n```bash\n<command>\n```"
+      : "";
+  return `${entry.name}: ${about}\nInput schema (JSON): ${schemaText(entry, maxSchemaChars)}${shellHint}`;
+}
+
+/** Normalize VS Code's offered tools into the bounded catalog the model sees. */
 export function buildToolCatalog(
   tools: readonly ToolInfoLike[] | undefined,
+  options: ToolCatalogOptions = {},
 ): ToolCatalog {
+  const maxTools = clamp(options.maxTools, 1, MAX_TOOLS_LIMIT, DEFAULT_MAX_TOOLS);
+  const maxCatalogChars = clamp(
+    options.maxCatalogChars,
+    MIN_CATALOG_CHARS,
+    MAX_CATALOG_CHARS,
+    DEFAULT_MAX_CATALOG_CHARS,
+  );
+  const includeEditorTools = options.includeEditorTools ?? true;
+  const duplicates: ToolDuplicatePolicy = options.duplicates ?? "preferEditor";
   const all: ToolCatalogEntry[] = [];
   const seen = new Set<string>();
   const callable = new Set<string>();
@@ -206,21 +488,84 @@ export function buildToolCatalog(
     callable.add(name);
     if (seen.has(name)) continue;
     seen.add(name);
-    all.push({
+    const entry: ToolCatalogEntry = {
       name,
       description: tool.description?.trim() ?? "",
       inputSchema: tool.inputSchema,
-    });
+      origin: /^gemini_/i.test(name) ? "gemini" : "editor",
+    };
+    entry.capability = classifyCapability(entry);
+    all.push(entry);
   }
-  const entries =
-    all.length <= MAX_TOOLS
-      ? all
-      : all
-          .map((entry, index) => ({ entry, index, score: toolPriority(entry.name) }))
-          .sort((a, b) => b.score - a.score || a.index - b.index)
-          .slice(0, MAX_TOOLS)
-          .sort((a, b) => a.index - b.index)
-          .map((item) => item.entry);
+  const shell = shellOf(all);
+
+  // When the editor already offers a tool for the same job, show only the
+  // preferred one in the prompt. The other stays in `callable`/`fenced` so a
+  // model that names it anyway still works.
+  const blocked = new Set<string>();
+  if (includeEditorTools && duplicates !== "both") {
+    const editorByCapability = new Map<string, ToolCatalogEntry[]>();
+    for (const entry of all) {
+      if (entry.origin !== "editor") continue;
+      if (!entry.capability || NO_DEDUPE_CAPABILITIES.has(entry.capability)) continue;
+      const list = editorByCapability.get(entry.capability) ?? [];
+      list.push(entry);
+      editorByCapability.set(entry.capability, list);
+    }
+    for (const entry of all) {
+      if (entry.origin !== "gemini") continue;
+      if (!entry.capability || NO_DEDUPE_CAPABILITIES.has(entry.capability)) continue;
+      const matches = editorByCapability.get(entry.capability) ?? [];
+      if (matches.length === 0) continue;
+      if (duplicates === "preferEditor") blocked.add(entry.name);
+      else for (const match of matches) blocked.add(match.name);
+    }
+  }
+
+  const candidates = all.filter((entry) => {
+    if (blocked.has(entry.name)) return false;
+    if (!includeEditorTools && entry.origin === "editor" && entry.name !== "task_complete") {
+      return false;
+    }
+    return true;
+  });
+  const scored = candidates
+    .map((entry) => ({ entry, index: all.indexOf(entry), score: toolPriority(entry) }))
+    .sort((a, b) => b.score - a.score || a.index - b.index);
+  const ordered: typeof scored = [];
+  const queued = new Set<string>();
+  const queue = (item: (typeof scored)[number] | undefined): void => {
+    if (!item || queued.has(item.entry.name)) return;
+    queued.add(item.entry.name);
+    ordered.push(item);
+  };
+  for (const name of ["task_complete", "gemini_spawn_agents"]) {
+    queue(scored.find((item) => item.entry.name === name));
+  }
+  for (const capability of BASIC_CAPABILITIES) {
+    queue(scored.find((item) => item.entry.capability === capability));
+  }
+  for (const item of scored) queue(item);
+
+  const selectedIndices: number[] = [];
+  const selectedNames = new Set<string>();
+  let usedChars = 0;
+  for (const item of ordered) {
+    if (selectedNames.size >= maxTools) break;
+    const rendered = renderCatalogEntry(
+      item.entry,
+      shell,
+      MAX_SCHEMA_CHARS,
+      MAX_DESCRIPTION_CHARS,
+    );
+    const cost = rendered.length + (selectedNames.size > 0 ? 2 : 0);
+    if (selectedNames.size > 0 && usedChars + cost > maxCatalogChars) continue;
+    selectedNames.add(item.entry.name);
+    selectedIndices.push(item.index);
+    usedChars += cost;
+  }
+  selectedIndices.sort((a, b) => a - b);
+  const entries = selectedIndices.map((index) => all[index]!);
   const specs = new Map<string, FencedToolSpec>();
   for (const entry of all) {
     specs.set(entry.name, deriveFencedSpec(entry, schemaParameters(entry.inputSchema)));
@@ -228,22 +573,9 @@ export function buildToolCatalog(
   return {
     entries,
     callable,
-    fenced: { specs, shell: shellOf(entries) },
+    fenced: { specs, shell },
+    omitted: all.filter((entry) => !selectedNames.has(entry.name)).map((entry) => entry.name),
   };
-}
-
-function schemaText(entry: ToolCatalogEntry, maxChars: number): string {
-  if (entry.inputSchema === undefined) return "{}";
-  let text: string;
-  try {
-    text = JSON.stringify(entry.inputSchema);
-  } catch {
-    return "{}";
-  }
-  if (text.length > maxChars) {
-    text = `${text.slice(0, maxChars)}… (schema truncated)`;
-  }
-  return text;
 }
 
 /** Budgets for the tool section; retries tighten them when a prompt is too large. */
@@ -268,18 +600,7 @@ export function buildToolProtocolInstructions(
   const maxDescriptionChars = limits.maxDescriptionChars ?? MAX_DESCRIPTION_CHARS;
   const shell = catalog.fenced?.shell;
   const rendered = catalog.entries
-    .map((entry) => {
-      const rawAbout = entry.description || "No description provided.";
-      const about =
-        rawAbout.length > maxDescriptionChars
-          ? `${rawAbout.slice(0, maxDescriptionChars)}…`
-          : rawAbout;
-      const shellHint =
-        shell?.name === entry.name
-          ? "\nYou can also write it as a command block:\n```bash\n<command>\n```"
-          : "";
-      return `${entry.name}: ${about}\nInput schema (JSON): ${schemaText(entry, maxSchemaChars)}${shellHint}`;
-    })
+    .map((entry) => renderCatalogEntry(entry, shell, maxSchemaChars, maxDescriptionChars))
     .join("\n\n");
   const hasTaskComplete = catalog.callable.has("task_complete");
   const hasEditTools = catalog.entries.some((entry) =>

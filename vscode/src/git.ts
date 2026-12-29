@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 
-const MAX_DIFF_CHARS = 80_000;
+const MAX_DIFF_CHARS = 8_000;
 
 export interface GitResult {
   stdout: string;

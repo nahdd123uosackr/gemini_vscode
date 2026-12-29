@@ -12,6 +12,10 @@ import {
   findApiModel,
   findWebModel,
   flattenTranscript,
+  TRANSCRIPT_LIMITS,
+  transcriptLimitsFor,
+  CHARS_PER_TOKEN,
+  MAX_CONTEXT_CHARS,
   GeminiWebError,
   incompleteCallNotice,
   INCOMPLETE_CALL_RETRY_NOTE,
@@ -727,13 +731,150 @@ test("buildToolProtocolInstructions honors compact retry limits", () => {
     maxSchemaChars: 300,
     maxDescriptionChars: 120,
   });
-  assert.ok(full.includes("D".repeat(500)));
-  assert.ok(!compact.includes("D".repeat(500)));
+  const fullAbout = full.match(/huge_tool: ([^\n]+)/)?.[1] ?? "";
+  const compactAbout = compact.match(/huge_tool: ([^\n]+)/)?.[1] ?? "";
+  assert.ok(fullAbout.length <= 320);
+  assert.ok(fullAbout.startsWith("D"));
+  assert.ok(compactAbout.length <= 120);
+  assert.ok(!full.includes("S".repeat(100)));
   const fullTool = full.slice(full.indexOf("huge_tool"));
   const compactTool = compact.slice(compact.indexOf("huge_tool"));
-  assert.ok(compactTool.length < fullTool.length / 4);
-  assert.ok(compact.length < full.length / 2);
+  assert.ok(compactTool.length < fullTool.length);
+  assert.ok(compact.length < full.length);
   assert.ok(compact.includes("huge_tool"));
+});
+
+test("buildToolCatalog advertises at most 20 tools and 8000 chars while keeping all callable", () => {
+  const tools = [];
+  for (let index = 0; index < 45; index += 1) {
+    tools.push({
+      name: `extra_tool_${index}`,
+      description: `Tool number ${index} ` + "D".repeat(400),
+      inputSchema: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "P".repeat(120) },
+          note: { type: "string", description: "N".repeat(120) },
+        },
+        required: ["path"],
+      },
+    });
+  }
+  const catalog = buildToolCatalog(tools);
+  assert.ok(catalog.entries.length > 0);
+  assert.ok(catalog.entries.length <= 20);
+  assert.equal(catalog.callable.size, 45);
+  assert.equal(catalog.omitted.length, 45 - catalog.entries.length);
+  const instructions = buildToolProtocolInstructions(catalog);
+  const marker = "The blocks you can send:\n\n";
+  const toolSection = instructions.slice(instructions.indexOf(marker) + marker.length);
+  assert.ok(toolSection.length <= 8_000);
+
+  const tiny = buildToolCatalog(tools, { maxTools: 4, maxCatalogChars: 2000 });
+  assert.ok(tiny.entries.length <= 4);
+  const tinyInstructions = buildToolProtocolInstructions(tiny);
+  const tinySection = tinyInstructions.slice(tinyInstructions.indexOf(marker) + marker.length);
+  assert.ok(tinySection.length <= 2_000);
+});
+
+test("buildToolCatalog de-duplicates by capability policy and keeps omitted tools fenced", () => {
+  const tools = [
+    {
+      name: "read_file",
+      description: "Editor read",
+      inputSchema: { type: "object", properties: { path: { type: "string" } } },
+    },
+    {
+      name: "gemini_read_file",
+      description: "Own read",
+      inputSchema: { type: "object", properties: { path: { type: "string" } } },
+    },
+    {
+      name: "gemini_spawn_agents",
+      description: "Delegate",
+      inputSchema: { type: "object", properties: { tasks: { type: "array", items: { type: "string" } } } },
+    },
+    {
+      name: "task_complete",
+      description: "Finish",
+      inputSchema: { type: "object", properties: { summary: { type: "string" } } },
+    },
+  ];
+  const byEditor = buildToolCatalog(tools);
+  assert.ok(byEditor.entries.some((entry) => entry.name === "read_file"));
+  assert.ok(!byEditor.entries.some((entry) => entry.name === "gemini_read_file"));
+  assert.ok(byEditor.callable.has("gemini_read_file"));
+  assert.ok(byEditor.fenced.specs.has("gemini_read_file"));
+  assert.ok(byEditor.omitted.includes("gemini_read_file"));
+  assert.ok(byEditor.entries.some((entry) => entry.name === "gemini_spawn_agents"));
+
+  const byGemini = buildToolCatalog(tools, { duplicates: "preferGemini" });
+  assert.ok(!byGemini.entries.some((entry) => entry.name === "read_file"));
+  assert.ok(byGemini.entries.some((entry) => entry.name === "gemini_read_file"));
+  assert.ok(byGemini.callable.has("read_file"));
+
+  const both = buildToolCatalog(tools, { duplicates: "both" });
+  assert.ok(both.entries.some((entry) => entry.name === "read_file"));
+  assert.ok(both.entries.some((entry) => entry.name === "gemini_read_file"));
+
+  const ownOnly = buildToolCatalog(tools, { includeEditorTools: false });
+  assert.ok(!ownOnly.entries.some((entry) => entry.name === "read_file"));
+  assert.ok(ownOnly.entries.some((entry) => entry.name === "gemini_read_file"));
+  assert.ok(ownOnly.entries.some((entry) => entry.name === "task_complete"));
+});
+
+test("tool schemas are compacted to bounded params, descriptions and enums", () => {
+  const properties = {};
+  for (let index = 0; index < 20; index += 1) {
+    properties[`param_${index}`] = {
+      type: "string",
+      description: `Parameter ${index} ` + "P".repeat(300),
+      enum: Array.from({ length: 20 }, (_, value) => `value_${index}_${value}`),
+    };
+  }
+  const catalog = buildToolCatalog([
+    {
+      name: "verbose_tool",
+      description: "V".repeat(1000),
+      inputSchema: { type: "object", properties, required: ["param_0"] },
+    },
+  ]);
+  const instructions = buildToolProtocolInstructions(catalog);
+  const schemaLine = instructions.split("Input schema (JSON): ")[1].split("\n")[0];
+  const schema = JSON.parse(schemaLine);
+  assert.equal(schema.type, "object");
+  assert.ok(Object.keys(schema.properties).length <= 12);
+  for (const property of Object.values(schema.properties)) {
+    if (property.description !== undefined) assert.ok(property.description.length <= 90);
+    if (property.enum !== undefined) assert.ok(property.enum.length <= 8);
+  }
+  assert.deepEqual(schema.required, ["param_0"]);
+});
+
+test("transcriptLimitsFor scales from the 48k baseline and caps at 750k", () => {
+  assert.equal(TRANSCRIPT_LIMITS.maxContextChars, 48_000);
+  assert.equal(TRANSCRIPT_LIMITS.maxMessageChars, 12_000);
+  assert.equal(TRANSCRIPT_LIMITS.maxRequestChars, 24_000);
+  assert.equal(TRANSCRIPT_LIMITS.maxToolResultChars, 12_000);
+  assert.equal(TRANSCRIPT_LIMITS.fullToolResults, 2);
+  assert.equal(TRANSCRIPT_LIMITS.maxOldToolResultChars, 1_500);
+  assert.equal(TRANSCRIPT_LIMITS.maxToolCallInputChars, 4_000);
+  assert.equal(CHARS_PER_TOKEN, 3.5);
+
+  const base = transcriptLimitsFor(10_000);
+  assert.equal(base.maxContextChars, 48_000);
+  assert.equal(base.maxRequestChars, 24_000);
+
+  const scaled = transcriptLimitsFor(128_000);
+  assert.equal(scaled.maxContextChars, 128_000 * CHARS_PER_TOKEN);
+  assert.ok(scaled.maxMessageChars > TRANSCRIPT_LIMITS.maxMessageChars);
+  assert.ok(scaled.maxRequestChars > TRANSCRIPT_LIMITS.maxRequestChars);
+  assert.ok(scaled.maxToolResultChars > TRANSCRIPT_LIMITS.maxToolResultChars);
+  assert.equal(scaled.fullToolResults, 2);
+
+  const capped = transcriptLimitsFor(10_000_000);
+  assert.equal(capped.maxContextChars, MAX_CONTEXT_CHARS);
+  assert.equal(capped.maxContextChars, 750_000);
 });
 
 

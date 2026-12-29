@@ -21,7 +21,7 @@ export interface ChatMessageLike {
   synthetic?: boolean;
 }
 
-interface TranscriptLimits {
+export interface TranscriptLimits {
   maxContextChars: number;
   maxMessageChars: number;
   maxRequestChars: number;
@@ -31,15 +31,67 @@ interface TranscriptLimits {
   maxToolCallInputChars: number;
 }
 
-const FULL_TOOL_RESULTS = 2;
+/** M365-style baseline transcript budget: 48k total, 24k current request. */
+export const TRANSCRIPT_LIMITS: TranscriptLimits = {
+  maxContextChars: 48_000,
+  maxMessageChars: 12_000,
+  maxRequestChars: 24_000,
+  maxToolResultChars: 12_000,
+  fullToolResults: 2,
+  maxOldToolResultChars: 1_500,
+  maxToolCallInputChars: 4_000,
+};
+
+/** Rough token estimate; Gemini web exposes no tokenizer. */
+export const CHARS_PER_TOKEN = 3.5;
+
+/** Hard ceiling for the token-derived budget, whatever maxInputTokens says. */
+export const MAX_CONTEXT_CHARS = 750_000;
+
+/**
+ * Limits for the model's advertised context size. Everything counts as
+ * context (including the current request), so the per-message limits grow in
+ * proportion above the 48k baseline and never shrink below it.
+ */
+export function transcriptLimitsFor(maxInputTokens: number): TranscriptLimits {
+  const base = TRANSCRIPT_LIMITS.maxContextChars + TRANSCRIPT_LIMITS.maxRequestChars;
+  const tokens =
+    Number.isFinite(maxInputTokens) && maxInputTokens > 0 ? maxInputTokens : 128_000;
+  const wanted = Math.min(tokens * CHARS_PER_TOKEN, MAX_CONTEXT_CHARS);
+  if (wanted <= base) return { ...TRANSCRIPT_LIMITS };
+  const scale = wanted / base;
+  const scaled = (chars: number): number => Math.round(chars * scale);
+  return {
+    maxContextChars: wanted,
+    maxMessageChars: scaled(TRANSCRIPT_LIMITS.maxMessageChars),
+    maxRequestChars: scaled(TRANSCRIPT_LIMITS.maxRequestChars),
+    maxToolResultChars: scaled(TRANSCRIPT_LIMITS.maxToolResultChars),
+    fullToolResults: TRANSCRIPT_LIMITS.fullToolResults,
+    maxOldToolResultChars: scaled(TRANSCRIPT_LIMITS.maxOldToolResultChars),
+    maxToolCallInputChars: scaled(TRANSCRIPT_LIMITS.maxToolCallInputChars),
+  };
+}
 
 function limitsFor(maxChars: number): TranscriptLimits {
+  if (maxChars >= TRANSCRIPT_LIMITS.maxContextChars) {
+    const scale = maxChars / TRANSCRIPT_LIMITS.maxContextChars;
+    const grown = (chars: number): number => Math.round(chars * scale);
+    return {
+      maxContextChars: maxChars,
+      maxMessageChars: grown(TRANSCRIPT_LIMITS.maxMessageChars),
+      maxRequestChars: grown(TRANSCRIPT_LIMITS.maxRequestChars),
+      maxToolResultChars: grown(TRANSCRIPT_LIMITS.maxToolResultChars),
+      fullToolResults: TRANSCRIPT_LIMITS.fullToolResults,
+      maxOldToolResultChars: grown(TRANSCRIPT_LIMITS.maxOldToolResultChars),
+      maxToolCallInputChars: grown(TRANSCRIPT_LIMITS.maxToolCallInputChars),
+    };
+  }
   return {
     maxContextChars: maxChars,
     maxMessageChars: Math.max(200, Math.min(12_000, Math.floor(maxChars * 0.5))),
     maxRequestChars: Math.max(300, Math.min(24_000, Math.floor(maxChars * 0.6))),
     maxToolResultChars: Math.max(160, Math.min(12_000, Math.floor(maxChars * 0.25))),
-    fullToolResults: FULL_TOOL_RESULTS,
+    fullToolResults: TRANSCRIPT_LIMITS.fullToolResults,
     maxOldToolResultChars: Math.max(80, Math.min(1_500, Math.floor(maxChars * 0.1))),
     maxToolCallInputChars: Math.max(80, Math.min(4_000, Math.floor(maxChars * 0.15))),
   };
@@ -257,7 +309,7 @@ function selectWithinBudget(
  */
 export function flattenTranscript(
   messages: readonly ChatMessageLike[],
-  maxChars = 120_000,
+  maxChars = TRANSCRIPT_LIMITS.maxContextChars,
 ): string {
   const system = messages
     .filter((m) => m.role === "system" && m.text.trim())

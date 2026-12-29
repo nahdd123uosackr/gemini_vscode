@@ -453,7 +453,7 @@ export function projectMap(
   index: ProjectIndexData,
   options: { maxChars?: number } = {},
 ): string {
-  const maxChars = options.maxChars ?? 8_000;
+  const maxChars = options.maxChars ?? 2_000;
   if (index.files.size === 0) return "Project index is empty.";
   const files = [...index.files.values()].sort((a, b) => a.path.localeCompare(b.path));
   const languages = new Map<string, number>();
@@ -526,9 +526,10 @@ export function retrieveProjectContext(
   maxChars = 8_000,
 ): string {
   if (index.files.size === 0) return "";
-  const mapBudget = Math.min(Math.max(600, Math.floor(maxChars * 0.35)), maxChars);
+  const queryText = query.slice(0, 1_500);
+  const mapBudget = Math.min(2_000, Math.max(600, Math.floor(maxChars * 0.35)), maxChars);
   const map = projectMap(index, { maxChars: mapBudget });
-  const hits = searchProjectIndex(index, query, { limit: 4 });
+  const hits = searchProjectIndex(index, queryText, { limit: 6 });
   if (hits.length === 0) return map.slice(0, maxChars);
   const parts = [map, "", "Most relevant files:"];
   let used = parts.join("\n").length;
@@ -537,7 +538,7 @@ export function retrieveProjectContext(
     if (!file) continue;
     const source = fileSourceCache.get(file);
     const excerpt = source
-      ? source.split(/\r?\n/).slice(Math.max(0, hit.line - 4), hit.line + 16).join("\n")
+      ? source.split(/\r?\n/).slice(Math.max(0, hit.line - 6), hit.line + 34).join("\n")
       : hit.snippet;
     const block = [
       `--- ${hit.path}:${hit.line} (score ${hit.score.toFixed(2)})`,

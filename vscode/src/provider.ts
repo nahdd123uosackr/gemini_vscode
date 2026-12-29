@@ -23,6 +23,8 @@ import {
   repairToolCallPaths,
   streamGeminiApi,
   streamGeminiWeb,
+  TRANSCRIPT_LIMITS,
+  transcriptLimitsFor,
   ToolCallDecoder,
   toolForceNote,
   toolFreeProblem,
@@ -31,13 +33,16 @@ import {
   type SessionCookies,
   type ResponseLanguage,
   type ToolCatalog,
+  type ToolDuplicatePolicy,
   type ToolFreeProblem,
   type WebModelDef,
 } from "@gemini-vscode/core";
 import type { LocalServer } from "./server.js";
 import type { SessionStore } from "./store.js";
 
-const MAX_OUTPUT_TOKENS = 65_536;
+const DEFAULT_MAX_INPUT_TOKENS = 128_000;
+const DEFAULT_MAX_OUTPUT_TOKENS = 16_000;
+const DEFAULT_MAX_TRANSCRIPT_CHARS = 48_000;
 const FRESH_TOKEN_MS = 10 * 60 * 1000;
 
 type Transport = "auto" | "direct" | "relay";
@@ -58,6 +63,29 @@ export function getHl(): string | undefined {
     .get<string>("hl", "")
     .trim();
   return hl || undefined;
+}
+
+interface TokenLimits {
+  maxInputTokens: number;
+  maxOutputTokens: number;
+}
+
+function getTokenLimits(): TokenLimits {
+  const config = vscode.workspace.getConfiguration("geminiWeb");
+  const clamp = (value: unknown, fallback: number): number => {
+    const number = typeof value === "number" && Number.isFinite(value) ? value : fallback;
+    return Math.max(1_000, Math.min(2_000_000, Math.floor(number)));
+  };
+  return {
+    maxInputTokens: clamp(
+      config.get<number>("models.maxInputTokens", DEFAULT_MAX_INPUT_TOKENS),
+      DEFAULT_MAX_INPUT_TOKENS,
+    ),
+    maxOutputTokens: clamp(
+      config.get<number>("models.maxOutputTokens", DEFAULT_MAX_OUTPUT_TOKENS),
+      DEFAULT_MAX_OUTPUT_TOKENS,
+    ),
+  };
 }
 
 const MAX_TOOL_RESULT_CHARS = 20_000;
@@ -201,6 +229,8 @@ export class GeminiChatProvider
 
   private extraToolsProvider: () => readonly vscode.LanguageModelToolInformation[] = () => [];
   private projectContextProvider: ProjectContextProvider = () => "";
+  /** The service refused a long prompt once; keep future requests on short budgets. */
+  private shortPromptsOnly = false;
   private readonly modelIssues = new Map<string, ModelIssue>();
   private readonly state?: vscode.Memento;
 
@@ -339,6 +369,7 @@ export class GeminiChatProvider
     // the detail/tooltip text (and whether a request can actually run).
     const signedIn = await this.store.hasWebSession();
     const hasApiKey = Boolean(await this.store.getApiKey());
+    const tokenLimits = getTokenLimits();
     const models: vscode.LanguageModelChatInformation[] = [];
     for (const model of allWebModels()) {
       const text = describeWebModel(model, signedIn);
@@ -353,8 +384,8 @@ export class GeminiChatProvider
         version: "web",
         detail: `${text.detail}${issueText}`,
         tooltip: `${text.tooltip}${issueText}`,
-        maxInputTokens: model.maxInputTokens,
-        maxOutputTokens: MAX_OUTPUT_TOKENS,
+        maxInputTokens: Math.min(model.maxInputTokens, tokenLimits.maxInputTokens),
+        maxOutputTokens: tokenLimits.maxOutputTokens,
         capabilities: { imageInput: false, toolCalling: true },
       });
     }
@@ -367,8 +398,8 @@ export class GeminiChatProvider
         version: "api",
         detail: text.detail,
         tooltip: text.tooltip,
-        maxInputTokens: model.maxInputTokens,
-        maxOutputTokens: MAX_OUTPUT_TOKENS,
+        maxInputTokens: Math.min(model.maxInputTokens, tokenLimits.maxInputTokens),
+        maxOutputTokens: tokenLimits.maxOutputTokens,
         capabilities: { imageInput: false, toolCalling: true },
       });
     }
@@ -416,7 +447,13 @@ export class GeminiChatProvider
       ...offeredTools,
       ...ownTools.filter((tool) => !offeredTools.some((offered) => offered.name === tool.name)),
     ];
-    const catalog: ToolCatalog = buildToolCatalog(mergedTools);
+    const toolConfig = vscode.workspace.getConfiguration("geminiWeb.tools");
+    const catalog: ToolCatalog = buildToolCatalog(mergedTools, {
+      maxTools: toolConfig.get<number>("maxAdvertised", 20),
+      maxCatalogChars: toolConfig.get<number>("maxCatalogChars", 8_000),
+      includeEditorTools: toolConfig.get<boolean>("includeEditorTools", true),
+      duplicates: toolConfig.get<ToolDuplicatePolicy>("duplicates", "preferEditor"),
+    });
     const preamble = this.buildPreamble(
       chatMessages,
       options.modelOptions?.geminiSkipProjectContext === true,
@@ -433,8 +470,8 @@ export class GeminiChatProvider
       shrink: (level: number) => {
         const limits =
           level <= 1
-            ? { maxSchemaChars: 800, maxDescriptionChars: 300 }
-            : { maxSchemaChars: 250, maxDescriptionChars: 120 };
+            ? { maxSchemaChars: 400, maxDescriptionChars: 160 }
+            : { maxSchemaChars: 200, maxDescriptionChars: 80 };
         return {
           instructions: buildToolProtocolInstructions(catalog, limits),
           reminder: buildToolProtocolReminder(catalog, toolsRequired),
@@ -443,7 +480,9 @@ export class GeminiChatProvider
     };
     debugLog(
       `chat request: model=${model.id} messages=${messages.length} ` +
-        `tools=${catalog.entries.length} toolMode=${toolsRequired ? "required" : "auto"}`,
+        `tools=${catalog.entries.length}/${catalog.callable.size}` +
+        `${catalog.omitted.length > 0 ? ` omitted=${catalog.omitted.length}` : ""} ` +
+        `toolMode=${toolsRequired ? "required" : "auto"}`,
     );
 
     // Reasoning streams as native thinking parts (rendered collapsed in
@@ -545,6 +584,12 @@ export class GeminiChatProvider
           turnMessages,
           callbacks,
           context,
+          {
+            shortPromptsOnly: this.shortPromptsOnly,
+            onShortMode: () => {
+              this.shortPromptsOnly = true;
+            },
+          },
         );
         attemptDecoder.finish();
         if (toolCallEmitted) break;
@@ -745,6 +790,13 @@ export interface TurnToolContext {
   shrink?: (level: number) => { instructions: string; reminder: string };
 }
 
+export interface TurnRunOptions {
+  /** Provider remembered a too-large rejection; use the short baseline immediately. */
+  shortPromptsOnly?: boolean;
+  /** Called when the 1173 fallback succeeds locally so later turns stay short. */
+  onShortMode?: () => void;
+}
+
 /**
  * One Gemini turn (API-key, relay, or direct web) shared by the chat-model
  * provider and the task-session provider. Returns transport diagnostics and,
@@ -756,6 +808,7 @@ export async function runGeminiTurn(
   baseMessages: readonly ChatMessageLike[],
   callbacks: TurnCallbacks,
   toolContext?: TurnToolContext,
+  options?: TurnRunOptions,
 ): Promise<TurnOutcome> {
   const withToolContext = (
     context: TurnToolContext | undefined,
@@ -791,26 +844,23 @@ export async function runGeminiTurn(
   if (!webModel) {
     throw new Error(`Unknown Gemini Web model: ${modelId}`);
   }
-  const configuredCap = vscode.workspace
+  const configuredCapRaw = vscode.workspace
     .getConfiguration("geminiWeb")
-    .get<number>("maxTranscriptChars", 120_000);
+    .get<number>("maxTranscriptChars", DEFAULT_MAX_TRANSCRIPT_CHARS);
+  const configuredCap = Math.max(
+    4_000,
+    Math.min(900_000, Number.isFinite(configuredCapRaw) ? Math.floor(configuredCapRaw) : DEFAULT_MAX_TRANSCRIPT_CHARS),
+  );
+  const tokenLimits = getTokenLimits();
+  const normalLimits = options?.shortPromptsOnly
+    ? TRANSCRIPT_LIMITS
+    : transcriptLimitsFor(tokenLimits.maxInputTokens);
   const hl = getHl();
   const transport = getTransport();
   const usedTransport =
     transport === "relay" || (transport === "auto" && deps.server.relayConnected)
       ? "relay"
       : "direct";
-
-  // Error 1173 rejects the prompt before generation when it exceeds the
-  // model's limit (chars are a poor proxy, especially for CJK text). Retry
-  // with a halved transcript cap and a compacted tool catalog while nothing
-  // was emitted yet. The cookies error stays outside the retry: it is a
-  // configuration problem, not a size problem.
-  const caps: number[] = [];
-  for (let cap = configuredCap; cap >= 4_000 && caps.length < 4; cap = Math.floor(cap / 2)) {
-    caps.push(cap);
-  }
-  if (caps.length === 0) caps.push(configuredCap);
 
   let directCookies: SessionCookies | undefined;
   if (usedTransport === "direct") {
@@ -822,20 +872,16 @@ export async function runGeminiTurn(
     }
   }
 
+  let cap = Math.min(configuredCap, normalLimits.maxContextChars);
+  let context = toolContext;
+  let sizeRetryUsed = false;
   let transientRetries = 0;
-  for (let attempt = 0; attempt < caps.length; attempt++) {
-    const cap = caps[attempt];
-    const baseContext =
-      attempt === 0 ? toolContext : (toolContext?.shrink?.(attempt) ?? toolContext);
-    const context =
-      baseContext && toolContext?.forceNote
-        ? { ...baseContext, forceNote: toolContext.forceNote }
-        : baseContext;
+  for (;;) {
     const prompt = flattenTranscript(withToolContext(context), cap);
     callbacks.onLog?.(
       `dispatch: transport=${usedTransport} model=${webModel.id} prompt=${prompt.length} chars` +
         ` system=${context?.instructions.length ?? 0}` +
-        (attempt > 0 ? ` (retry ${attempt} with cap ${cap})` : ""),
+        (sizeRetryUsed ? ` (short retry with cap ${cap})` : ""),
     );
     let emitted = false;
     const attemptCallbacks: TurnCallbacks = {
@@ -892,10 +938,24 @@ export async function runGeminiTurn(
         message.includes("(1173)") ||
         message.includes("error 1173");
       if (tooLarge) {
-        if (emitted || attempt === caps.length - 1) throw error;
+        // Like M365: try the short baseline prompt once, then remember to keep
+        // future turns short. Never loop through repeated shrink retries.
+        if (emitted || sizeRetryUsed || options?.shortPromptsOnly) throw error;
+        const shortCap = Math.min(configuredCap, TRANSCRIPT_LIMITS.maxContextChars, cap);
+        const shrunk = toolContext?.shrink?.(1);
+        const shortContext =
+          shrunk && toolContext
+            ? { ...shrunk, ...(toolContext.forceNote ? { forceNote: toolContext.forceNote } : {}) }
+            : toolContext;
+        const shorterPrompt = flattenTranscript(withToolContext(shortContext), shortCap);
+        if (shorterPrompt.length >= prompt.length) throw error;
         callbacks.onLog?.(
-          `Gemini error 1173 at cap ${cap} chars (prompt ${prompt.length}); retrying shorter`,
+          `Gemini error 1173 at ${prompt.length} chars; retrying once with ${shorterPrompt.length} chars (cap ${shortCap})`,
         );
+        sizeRetryUsed = true;
+        cap = shortCap;
+        context = shortContext;
+        options?.onShortMode?.();
         continue;
       }
       // Like M365's streamCopilotTurnWithRetry: retry a transient stall/relay
@@ -907,13 +967,11 @@ export async function runGeminiTurn(
         );
         await delay(1_200, callbacks.signal);
         if (callbacks.signal.aborted) throw error;
-        attempt -= 1;
         continue;
       }
       throw error;
     }
   }
-  throw new Error("Gemini request failed after transcript shrink retries.");
 }
 
 

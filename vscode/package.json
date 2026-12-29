@@ -1,7 +1,7 @@
 {
   "name": "gemini-web-vscode",
   "displayName": "Gemini Web for VS Code (unofficial)",
-  "version": "0.10.2",
+  "version": "0.10.3",
   "description": "Use your gemini.google.com session (Google AI Free / Pro / Ultra) as chat models in VS Code Copilot Chat. No API key needed. Unofficial; not affiliated with Google.",
   "publisher": "nahdd123uosackr",
   "license": "MIT",
@@ -390,9 +390,58 @@
         },
         "geminiWeb.maxTranscriptChars": {
           "type": "number",
-          "default": 120000,
+          "default": 48000,
           "minimum": 8000,
-          "description": "Maximum characters of flattened chat history sent in one web request. Older turns are dropped."
+          "maximum": 900000,
+          "description": "Maximum characters of flattened chat history sent in one web request (default 48000, matching M365's short baseline). Older turns are dropped and long messages/tool results are trimmed."
+        },
+        "geminiWeb.models.maxInputTokens": {
+          "type": "integer",
+          "default": 128000,
+          "minimum": 1000,
+          "maximum": 2000000,
+          "description": "Context size advertised to VS Code for Gemini models (default 128000). Also caps the token-derived transcript budget."
+        },
+        "geminiWeb.models.maxOutputTokens": {
+          "type": "integer",
+          "default": 16000,
+          "minimum": 1000,
+          "maximum": 2000000,
+          "description": "Maximum output tokens advertised to VS Code for Gemini models (default 16000)."
+        },
+        "geminiWeb.tools.includeEditorTools": {
+          "type": "boolean",
+          "default": true,
+          "description": "Describe the editor/host tools in the prompt alongside this extension's workspace tools. Turn off to advertise only gemini_* tools."
+        },
+        "geminiWeb.tools.duplicates": {
+          "type": "string",
+          "enum": [
+            "preferEditor",
+            "preferGemini",
+            "both"
+          ],
+          "enumDescriptions": [
+            "Hide this extension's equivalent tool from the prompt when the editor offers one (still callable as fallback).",
+            "Hide the editor's equivalent tool from the prompt when this extension offers one (still callable as fallback).",
+            "Describe both tools even when their capabilities overlap."
+          ],
+          "default": "preferEditor",
+          "description": "How to advertise overlapping editor and gemini_* tools."
+        },
+        "geminiWeb.tools.maxAdvertised": {
+          "type": "number",
+          "default": 20,
+          "minimum": 4,
+          "maximum": 200,
+          "description": "Maximum number of tool descriptions included in one prompt (default 20). Omitted tools stay callable."
+        },
+        "geminiWeb.tools.maxCatalogChars": {
+          "type": "number",
+          "default": 8000,
+          "minimum": 2000,
+          "maximum": 32000,
+          "description": "Maximum characters of rendered tool descriptions per request (default 8000). Descriptions and schemas are compacted to stay within this budget."
         },
         "geminiWeb.debug.deep": {
           "type": "boolean",

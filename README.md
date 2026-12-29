@@ -150,7 +150,13 @@ Copilot Chat **Agent 모드에서는 도구 호출(tool use)도 동작합니다.
 | `geminiWeb.transport` | `auto` | `auto` / `direct` / `relay` |
 | `geminiWeb.port` | `47831` | 루프백 로컬 서버 기본 포트 (바쁘면 다음 포트로 폴백, 확장이 자동 발견) |
 | `geminiWeb.hl` | `""` | Gemini 언어 (`""`면 계정 언어) |
-| `geminiWeb.maxTranscriptChars` | `120000` | 1회 요청에 보내는 대화 기록 최대 문자 |
+| `geminiWeb.maxTranscriptChars` | `48000` | 1회 요청에 보내는 대화 기록 최대 문자 (M365 단문 기준) |
+| `geminiWeb.models.maxInputTokens` | `128000` | VS Code에 알리는 컨텍스트 크기이자 토큰 기반 기록 예산의 상한 |
+| `geminiWeb.models.maxOutputTokens` | `16000` | VS Code에 알리는 최대 출력 토큰 |
+| `geminiWeb.tools.maxAdvertised` | `20` | 프롬프트에 설명할 도구 최대 개수 (초과분도 호출은 가능) |
+| `geminiWeb.tools.maxCatalogChars` | `8000` | 프롬프트에 넣는 도구 설명·스키마 최대 문자 |
+| `geminiWeb.tools.includeEditorTools` | `true` | 에디터/호스트 도구도 설명할지 여부 |
+| `geminiWeb.tools.duplicates` | `preferEditor` | 겹치는 도구 설명 정책: `preferEditor` / `preferGemini` / `both` |
 
 그 밖의 v0.10 설정(모두 `geminiWeb.` 접두사):
 `language`, `editor.model`, `editor.codeActions`, `git.model`, `web.enabled`, `web.model`,
@@ -169,10 +175,25 @@ Gemini 웹 사용량은 매 요청의 프롬프트 토큰과 에이전트의 도
 v0.10.2부터 일반 채팅에는 자체 도구 목록을 붙이지 않고, 치명적 오류(1173/1095/한도 초과 등)로
 에이전트가 자동 재시도 루프를 돌지 않도록 오류 안내와 함께 턴을 종료합니다.
 
+v0.10.3은 M365 Copilot의 컨텍스트 절약 방식을 독자 구현해 적용했습니다.
+
+- **도구 설명 예산**: 기본 최대 20개·총 8,000자, 도구 설명 320자·파라미터 설명 90자·파라미터 12개·
+  enum 8개로 줄이고 스키마를 압축합니다. 에디터에 같은 기능의 도구가 있으면 기본적으로
+  에디터 도구를 설명하고 자체 `gemini_*` 도구는 숨깁니다(설명에서만 빠지고 호출은 가능).
+  `geminiWeb.tools.duplicates`로 `preferGemini`/`both`를 선택할 수 있습니다.
+- **기록 예산**: 기본 48,000자(요청 24,000자, 일반 메시지 12,000자, 최신 도구 결과 12,000자,
+  최근 2개는 전체·이후는 1,500자, 도구 호출 입력 4,000자). `models.maxInputTokens`에 따라
+  비례 확대되며 최대 750,000자입니다.
+- **1173 오류**: 4회씩 줄이며 재시도하지 않고, 도구 설명을 더 압축한 단문 예산으로 **한 번만**
+  재시도합니다. 성공하면 해당 세션은 계속 단문 예산을 사용합니다.
+- **기타 상한**: 프로젝트 자동 컨텍스트 8,000자(맵 ~2,000자, 검색 6건/40줄, 쿼리 1,500자),
+  리뷰 40,000자·diff 8,000자·findings 25개, 편집기 코드 16,000자, 터미널 원본 64,000자/모델 전달
+  12,000자, 웹 검색 답변 8,000자·출처 12개, 서브에이전트 보고서 20,000자.
+
 - 큰 PDF/파일은 통째로 읽지 말고 필요한 페이지만 요약해 달라고 하거나 새 채팅에서 시작하세요.
 - 단순 질의응답은 Agent/자동 모드 대신 일반 Chat 모드를 사용하세요(도구 프로토콜 수십 KB 절약).
-- `geminiWeb.maxTranscriptChars`를 `40000` 정도로 낮추고, `geminiWeb.context.autoRetrieve`를
-  끄거나 `context.maxChars`를 `2000` 정도로 줄이면 요청당 토큰을 크게 줄일 수 있습니다.
+- `geminiWeb.maxTranscriptChars`를 더 낮추거나, `geminiWeb.context.autoRetrieve`를 끄거나
+  `context.maxChars`를 `2000` 정도로 줄이면 요청당 토큰을 더 줄일 수 있습니다.
 - 인라인 완성·자동 커밋·서브에이전트는 필요할 때만 켜세요.
 
 ## 보안 메모
@@ -230,3 +251,10 @@ a local BM25/symbol project index with automatic context retrieval, 14 workspace
 custom models with temporary issue tracking, a `@gemini` chat participant, quick status menu,
 deep debug/export/redacted log, cookie-expiry monitoring with proactive browser refresh,
 and a deep Google sign-out in the Chrome popup. All are original clean-room code.
+
+v0.10.3 adds M365-style context/tool budgets: the tool catalog is capped at 20 advertised tools
+and 8,000 characters with compact schemas and editor/duplicate de-duplication (configurable via
+`geminiWeb.tools.*`), transcript budgets default to the 48k short baseline with 24k request /
+12k message / 12k newest-tool-result limits scaled from `geminiWeb.models.maxInputTokens`
+(128k default), and error 1173 retries once with the short prompt and remembers short mode.
+Project context, review/diff, editor, terminal, web-search and sub-agent outputs are also bounded.

@@ -189,7 +189,8 @@ export class ReviewService implements vscode.Disposable {
     );
     return parseReviewFindings(result.text)
       .map((finding) => ({ ...finding, line: finding.line }))
-      .filter((finding) => finding.line <= document.lineCount);
+      .filter((finding) => finding.line <= document.lineCount)
+      .slice(0, 25);
   }
 
   async reviewCode(): Promise<void> {
@@ -211,9 +212,9 @@ export class ReviewService implements vscode.Disposable {
       void vscode.window.showInformationMessage("Gemini Web: nothing to review.");
       return;
     }
-    if (text.length > 50_000) {
+    if (text.length > 40_000) {
       void vscode.window.showWarningMessage(
-        "Gemini Web: selection is too large for review. Select a smaller range (up to ~50,000 characters).",
+        "Gemini Web: selection is too large for review. Select a smaller range (up to ~40,000 characters).",
       );
       return;
     }
@@ -249,7 +250,7 @@ export class ReviewService implements vscode.Disposable {
       void vscode.window.showWarningMessage("Gemini Web: no git repository in this workspace.");
       return;
     }
-    const diff = await getWorkingDiff(root, 60_000);
+    const diff = await getWorkingDiff(root, 8_000);
     if (!diff.trim()) {
       void vscode.window.showInformationMessage("Gemini Web: no uncommitted changes to review.");
       return;
@@ -284,7 +285,7 @@ export class ReviewService implements vscode.Disposable {
       const findings = parseFileFindings(raw);
       this.clearAll();
       let added = 0;
-      for (const finding of findings.slice(0, 80)) {
+      for (const finding of findings.slice(0, 25)) {
         const absolute = path.resolve(root, finding.file);
         const rel = path.relative(root, absolute);
         if (rel.startsWith("..") || path.isAbsolute(rel)) continue;

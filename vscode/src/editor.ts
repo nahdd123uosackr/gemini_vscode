@@ -121,6 +121,8 @@ async function activeEditorAndArgs(args?: SelectionArgs): Promise<{ editor?: vsc
   return { editor, document: editor.document, range: targetRange(editor.document, editor, args) };
 }
 
+const MAX_EDITOR_CODE_CHARS = 16_000;
+
 function codeBlock(language: string, code: string): string {
   return `\`\`\`${language}\n${code}\n\`\`\``;
 }
@@ -143,6 +145,12 @@ export async function runEditorEdit(
   const selected = document.getText(range);
   if (!selected.trim() && range.isEmpty) {
     void vscode.window.showWarningMessage("Gemini Web: nothing is selected to edit.");
+    return false;
+  }
+  if (selected.length > MAX_EDITOR_CODE_CHARS) {
+    void vscode.window.showWarningMessage(
+      `Gemini Web: selection is too large to edit (${selected.length} chars; up to ~${MAX_EDITOR_CODE_CHARS.toLocaleString()} allowed). Select a smaller range.`,
+    );
     return false;
   }
   const rel = vscode.workspace.asRelativePath(document.uri, false) || "untitled";
@@ -209,11 +217,15 @@ async function showTaskResult(
   document: vscode.TextDocument,
   range: vscode.Range,
 ): Promise<void> {
-  const selected = document.getText(range);
-  if (!selected.trim()) {
+  const rawSelected = document.getText(range);
+  if (!rawSelected.trim()) {
     void vscode.window.showWarningMessage("Gemini Web: nothing is selected.");
     return;
   }
+  const selected =
+    rawSelected.length > MAX_EDITOR_CODE_CHARS
+      ? `${rawSelected.slice(0, MAX_EDITOR_CODE_CHARS)}\n… (selection truncated)`
+      : rawSelected;
   const rel = vscode.workspace.asRelativePath(document.uri, false) || "untitled";
   const prompt = [
     `File: ${rel} (${document.languageId})`,
@@ -374,15 +386,15 @@ export function registerEditorCommands(deps: EditorDeps): vscode.Disposable[] {
     }
     const rel = vscode.workspace.asRelativePath(document.uri, false);
     const text = document.getText();
-    if (text.length > 60_000) {
+    if (text.length > MAX_EDITOR_CODE_CHARS) {
       void vscode.window.showWarningMessage(
-        `Gemini Web: ${rel} is too large for whole-file repair (${text.length} chars). Select a smaller range and use Fix code.`,
+        `Gemini Web: ${rel} is too large for whole-file repair (${text.length} chars; up to ~${MAX_EDITOR_CODE_CHARS.toLocaleString()} allowed). Select a smaller range and use Fix code.`,
       );
       return;
     }
     const numbered = text.split(/\r?\n/).map((line, index) => `${index + 1}: ${line}`).join("\n");
     const problemList = diagnostics
-      .slice(0, 80)
+      .slice(0, 25)
       .map(
         (diagnostic) =>
           `- line ${diagnostic.range.start.line + 1}: ${diagnostic.message}${diagnostic.source ? ` [${diagnostic.source}]` : ""}`,

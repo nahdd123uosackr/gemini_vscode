@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import * as process from "node:process";
 import * as vscode from "vscode";
 
-const MAX_CAPTURE_CHARS = 30_000;
+const MAX_CAPTURE_CHARS = 64_000;
 
 export interface TerminalRecord {
   command: string;

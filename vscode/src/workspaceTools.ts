@@ -36,6 +36,10 @@ const IGNORED_DIRS = new Set([
 ]);
 
 const SKIP_FILE_RE = /(?:^|\/)(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb)$|\.min\.(?:js|css)$/i;
+const MAX_TOOL_OUTPUT_CHARS = 12_000;
+const MAX_WEB_ANSWER_CHARS = 8_000;
+const MAX_WEB_SOURCES = 12;
+const MAX_SUBAGENT_REPORT_CHARS = 20_000;
 
 function textResult(text: string): vscode.LanguageModelToolResult {
   return new vscode.LanguageModelToolResult([new vscode.LanguageModelTextPart(text)]);
@@ -409,7 +413,7 @@ async function gitInfoTool(input: unknown): Promise<string> {
   if (action === "diff") {
     const diff = await getWorkingDiff(root, 80_000);
     if (!diff.trim()) return "Working tree has no changes.";
-    return diff.length > 18_000 ? `${diff.slice(0, 18_000)}\n… (diff truncated; inspect a file with read_file)` : diff;
+    return diff.length > 8_000 ? `${diff.slice(0, 8_000)}\n… (diff truncated; inspect a file with read_file)` : diff;
   }
   if (action === "log") {
     const log = await runGit(root, ["log", "-15", "--oneline", "--decorate"]);
@@ -547,8 +551,8 @@ async function runCommandTool(input: unknown, deps: WorkspaceToolDeps, token: vs
     timeoutMs: timeoutSeconds * 1000,
     token,
   });
-  const output = recordResult.output.length > 18_000
-    ? `${recordResult.output.slice(0, 18_000)}\n… (output truncated)`
+  const output = recordResult.output.length > MAX_TOOL_OUTPUT_CHARS
+    ? `${recordResult.output.slice(0, MAX_TOOL_OUTPUT_CHARS)}\n… (output truncated)`
     : recordResult.output;
   return [
     `$ ${command}`,
@@ -563,7 +567,9 @@ function lastTerminalTool(deps: WorkspaceToolDeps): string {
   if (!last) {
     return "No shell-integrated terminal command has been captured yet. Commands run through gemini_run_command and shell-integrated VS Code terminals are recorded.";
   }
-  const output = last.output.length > 18_000 ? `${last.output.slice(0, 18_000)}\n… (truncated)` : last.output;
+  const output = last.output.length > MAX_TOOL_OUTPUT_CHARS
+    ? `${last.output.slice(0, MAX_TOOL_OUTPUT_CHARS)}\n… (truncated)`
+    : last.output;
   return [
     `Last command: ${last.command}`,
     `cwd: ${last.cwd ?? "(unknown)"}`,
@@ -617,9 +623,12 @@ async function webSearchTool(input: unknown, deps: WorkspaceToolDeps): Promise<s
         "You are a research assistant with web access. Prefer current, verifiable information and always cite the source URLs you used.",
     },
   );
-  const text = result.text.trim();
-  const urls = extractUrls(text);
-  if (!text) return "Web search returned no text.";
+  const rawText = result.text.trim();
+  if (!rawText) return "Web search returned no text.";
+  const text = rawText.length > MAX_WEB_ANSWER_CHARS
+    ? `${rawText.slice(0, MAX_WEB_ANSWER_CHARS)}\n… (answer truncated)`
+    : rawText;
+  const urls = extractUrls(rawText).slice(0, MAX_WEB_SOURCES);
   return urls.length > 0
     ? `${text}\n\nSources:\n${urls.map((url, index) => `${index + 1}. ${url}`).join("\n")}`
     : text;
@@ -654,10 +663,13 @@ async function spawnAgentsTool(
     () => runSubagents(tasks, deps, token),
   );
   return results
-    .map(
-      (result, index) =>
-        `### ${index + 1}. ${result.label} (${result.steps} step(s))${result.error ? ` — ${result.error}` : ""}\n${result.summary}`,
-    )
+    .map((result, index) => {
+      const summary =
+        result.summary.length > MAX_SUBAGENT_REPORT_CHARS
+          ? `${result.summary.slice(0, MAX_SUBAGENT_REPORT_CHARS)}\n… (report truncated)`
+          : result.summary;
+      return `### ${index + 1}. ${result.label} (${result.steps} step(s))${result.error ? ` — ${result.error}` : ""}\n${summary}`;
+    })
     .join("\n\n");
 }
 

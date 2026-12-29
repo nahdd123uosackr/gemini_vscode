@@ -247,7 +247,7 @@ export class ProjectIndexService implements vscode.Disposable {
 
   mapText(): string {
     if (!this.index) return "Project index is not ready yet.";
-    return projectMap(this.index, { maxChars: 12_000 });
+    return projectMap(this.index, { maxChars: 2_000 });
   }
 
   outline(path: string): string | undefined {

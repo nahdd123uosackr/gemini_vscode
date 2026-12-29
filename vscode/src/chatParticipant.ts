@@ -45,7 +45,7 @@ function activeCodeContext(): string {
     code = document.getText(editor.selection);
   } else {
     const text = document.getText();
-    code = text.length > 12_000 ? text.slice(0, 12_000) : text;
+    code = text.length > 16_000 ? text.slice(0, 16_000) : text;
   }
   if (!code.trim()) return "";
   return `\n\nCurrent file: ${rel} (${document.languageId})\n\`\`\`${document.languageId}\n${code}\n\`\`\``;
@@ -77,7 +77,7 @@ function buildPrompt(request: vscode.ChatRequest, deps: ParticipantDeps): string
       "",
       "Output:",
       "```",
-      last.output.slice(-16_000),
+      last.output.slice(-12_000),
       "```",
     ].join("\n");
   }
