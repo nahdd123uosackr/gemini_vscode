@@ -29,7 +29,7 @@ interface RelayJob {
 
 const JOB_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_BODY_BYTES = 64 * 1024;
-const SERVER_VERSION = "0.3.0";
+const SERVER_VERSION = "0.4.0";
 
 /**
  * Origins allowed to talk to the loopback server. A web page cannot forge a

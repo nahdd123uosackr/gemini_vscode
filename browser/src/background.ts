@@ -8,6 +8,7 @@ import {
   isGeminiServerHealth,
   locateGeminiServer,
   messageForErrorCode,
+  pickSessionCookies,
   randomUuid,
   SERVER_PORTS,
   SESSION_COOKIE_NAMES,
@@ -98,14 +99,14 @@ async function postSync(payload: SyncPayload): Promise<boolean> {
 }
 
 async function collectCookies(): Promise<SessionCookies> {
-  const all = await chrome.cookies.getAll({ url: "https://gemini.google.com/" });
-  const cookies: SessionCookies = {};
-  for (const cookie of all) {
-    if ((SESSION_COOKIE_NAMES as readonly string[]).includes(cookie.name)) {
-      cookies[cookie.name] = cookie.value;
-    }
-  }
-  return cookies;
+  // __Secure-1PSID lives on the parent .google.com domain, so a URL query
+  // scoped to gemini.google.com (and a host permission for only that host)
+  // hides it from chrome.cookies. Query both and merge.
+  const [byUrl, byDomain] = await Promise.all([
+    chrome.cookies.getAll({ url: "https://gemini.google.com/" }),
+    chrome.cookies.getAll({ domain: "google.com" }),
+  ]);
+  return pickSessionCookies([...byDomain, ...byUrl]);
 }
 
 function cookieHeader(cookies: SessionCookies): string {
@@ -117,7 +118,10 @@ function cookieHeader(cookies: SessionCookies): string {
 async function syncCookies(): Promise<{ ok: boolean; error?: string }> {
   const cookies = await collectCookies();
   if (!cookies["__Secure-1PSID"]) {
-    await setStatus({ lastError: "Not signed in: no __Secure-1PSID cookie for gemini.google.com." });
+    await setStatus({
+      lastError:
+        "Not signed in: no __Secure-1PSID cookie readable for google.com. Sign in at gemini.google.com in this browser profile, then sync again.",
+    });
     return { ok: false, error: "not-signed-in" };
   }
   const ok = await postSync({ cookies, source: "chrome-extension" });

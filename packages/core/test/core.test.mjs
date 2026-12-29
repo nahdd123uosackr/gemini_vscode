@@ -16,6 +16,7 @@ import {
   locateGeminiServer,
   parseApiSseLine,
   parseCookieInput,
+  pickSessionCookies,
   parseResponseText,
   streamGeminiWeb,
 } from "../dist/index.js";
@@ -57,6 +58,17 @@ test("cookie helpers keep only the 1PSID pair", () => {
     buildCookieHeader({ "__Secure-1PSID": "a", "__Secure-1PSIDTS": "b", NOPE: "n" }),
     "__Secure-1PSID=a; __Secure-1PSIDTS=b",
   );
+});
+
+test("pickSessionCookies keeps only session cookies from a cookie list", () => {
+  const picked = pickSessionCookies([
+    { name: "__Secure-1PSID", value: "a" },
+    { name: "NID", value: "tracking" },
+    { name: "__Secure-1PSIDTS", value: "b" },
+    { name: "SID", value: "c" },
+  ]);
+  assert.deepEqual(picked, { "__Secure-1PSID": "a", "__Secure-1PSIDTS": "b" });
+  assert.deepEqual(pickSessionCookies([]), {});
 });
 
 test("buildModelHeader encodes id, tier and thinking flag", () => {

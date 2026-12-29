@@ -53,6 +53,23 @@ export function buildCookieHeader(cookies: SessionCookies): string {
  * or a raw 1PSID value into session cookies. Unknown names are dropped so a
  * pasted full header never drags unrelated cookies into the extension.
  */
+/**
+ * Pick the session cookies out of a chrome.cookies result list. The 1PSID
+ * cookies live on the parent `.google.com` domain (not gemini.google.com),
+ * so callers must query by domain as well as by URL and merge the results.
+ */
+export function pickSessionCookies(
+  list: readonly { name: string; value: string }[],
+): SessionCookies {
+  const picked: SessionCookies = {};
+  for (const cookie of list) {
+    if ((SESSION_COOKIE_NAMES as readonly string[]).includes(cookie.name) && cookie.value) {
+      picked[cookie.name] = cookie.value;
+    }
+  }
+  return picked;
+}
+
 export function parseCookieInput(input: string): SessionCookies {
   const trimmed = input.trim();
   if (!trimmed) return {};
