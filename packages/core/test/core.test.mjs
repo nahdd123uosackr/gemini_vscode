@@ -10,6 +10,8 @@ import {
   findWebModel,
   flattenTranscript,
   FrameParser,
+  isGeminiServerHealth,
+  locateGeminiServer,
   parseApiSseLine,
   parseCookieInput,
   parseResponseText,
@@ -159,6 +161,27 @@ test("parseApiSseLine extracts text deltas", () => {
   assert.equal(parseApiSseLine(line), "Hello");
   assert.equal(parseApiSseLine("data: [DONE]"), "");
   assert.equal(parseApiSseLine("event: x"), "");
+});
+
+test("isGeminiServerHealth only accepts our service marker", () => {
+  assert.equal(isGeminiServerHealth({ service: "gemini-vscode" }), true);
+  assert.equal(isGeminiServerHealth({ service: "gemini-vscode-x" }), true);
+  assert.equal(isGeminiServerHealth({ service: "something-else" }), false);
+  assert.equal(isGeminiServerHealth({ ok: true }), false);
+  assert.equal(isGeminiServerHealth(null), false);
+  assert.equal(isGeminiServerHealth("gemini-vscode"), false);
+});
+
+test("locateGeminiServer finds our port among strangers", async () => {
+  const readHealth = async (port) => {
+    if (port === 47831) throw new Error("connection refused");
+    if (port === 47832) return { service: "other-app", port };
+    return { service: "gemini-vscode", port };
+  };
+  const found = await locateGeminiServer(readHealth, [47831, 47832, 47833]);
+  assert.equal(found.port, 47833);
+  const none = await locateGeminiServer(async () => null, [47831]);
+  assert.equal(none, null);
 });
 
 test("streamGeminiWeb streams cumulative snapshots as deltas", async () => {

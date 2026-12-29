@@ -7,23 +7,16 @@
   </head>
   <body>
     <main>
-      <label>
-        <span data-i18n="popupPairingLabel">Pairing token (from VS Code)</span>
-        <input id="pairing" type="password" autocomplete="off" spellcheck="false" />
-      </label>
-      <label>
-        <span data-i18n="popupPortLabel">VS Code port</span>
-        <input id="port" type="number" min="1024" max="65535" step="1" />
-      </label>
       <div class="row">
-        <button id="save" type="button" data-i18n="popupSave">Save &amp; connect</button>
-        <button id="sync" type="button" data-i18n="popupSync">Sync cookies now</button>
+        <button id="open" type="button" class="primary" data-i18n="popupOpen">Open gemini.google.com</button>
       </div>
-      <button id="open" type="button" class="wide" data-i18n="popupOpen">Open gemini.google.com</button>
+      <div class="row">
+        <button id="sync" type="button" data-i18n="popupSync">Sync to VS Code</button>
+        <button id="copy" type="button" data-i18n="popupCopyCookies">Copy cookies</button>
+      </div>
       <div id="status" role="status"></div>
       <p class="hint" data-i18n="popupHint">
-        In VS Code run “Gemini Web: Show Browser Pairing Token”, paste it here, sign in at
-        gemini.google.com, then sync.
+        No pairing setup: keep VS Code running and the session syncs automatically.
       </p>
     </main>
     <script src="popup.js"></script>

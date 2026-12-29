@@ -15,7 +15,7 @@ export class GeminiAuthProvider implements vscode.AuthenticationProvider {
 
   constructor(
     private readonly store: SessionStore,
-    private readonly openSignInPage: () => Promise<string>,
+    private readonly openSignInPage: () => Promise<void>,
   ) {
     store.onDidChange(() => this.fire());
   }
@@ -44,8 +44,7 @@ export class GeminiAuthProvider implements vscode.AuthenticationProvider {
     _scopes: readonly string[],
     _options: vscode.AuthenticationProviderSessionOptions,
   ): Promise<vscode.AuthenticationSession> {
-    const pairing = await this.openSignInPage();
-    void pairing;
+    await this.openSignInPage();
     const synced = await this.waitForSync(180_000);
     if (!synced) {
       throw new Error("Gemini Web sign-in timed out waiting for the browser sync.");

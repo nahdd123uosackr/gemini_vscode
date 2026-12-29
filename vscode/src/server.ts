@@ -29,12 +29,30 @@ interface RelayJob {
 
 const JOB_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_BODY_BYTES = 64 * 1024;
+const SERVER_VERSION = "0.2.0";
 
 /**
- * Loopback-only pairing server. The browser extension pushes session
+ * Origins allowed to talk to the loopback server. A web page cannot forge a
+ * `chrome-extension://` Origin, so this keeps arbitrary sites from
+ * overwriting the stored session through the browser. Requests without an
+ * Origin header (extension background fetch, local tooling) are accepted,
+ * matching the M365 Copilot companion's model.
+ */
+function isAllowedOrigin(origin: string | undefined): boolean {
+  if (!origin) return true;
+  return (
+    origin.startsWith("chrome-extension://") ||
+    origin.startsWith("moz-extension://") ||
+    origin === "https://gemini.google.com"
+  );
+}
+
+/**
+ * Loopback-only local server. The browser extension pushes session
  * cookies/bootstrap tokens to POST /sync and executes relay jobs over a
- * WebSocket at /relay. Both routes require the pairing token the user copies
- * from VS Code into the browser extension popup.
+ * WebSocket at /relay. No shared secret: the browser verifies the server via
+ * /health's `service` marker, and the server verifies the caller via the
+ * Origin allowlist above.
  */
 export class LocalServer {
   private httpServer?: http.Server;
@@ -69,7 +87,7 @@ export class LocalServer {
         // Busy port: fall through to the next candidate.
       }
     }
-    throw new Error("Gemini Web: no free loopback port for the pairing server.");
+    throw new Error("Gemini Web: no free loopback port for the local server.");
   }
 
   runRelayJob(input: {
@@ -196,12 +214,13 @@ export class LocalServer {
   private attachWebSocket(server: http.Server): void {
     const wss = new WebSocketServer({ noServer: true });
     this.wsServer = wss;
-    server.on("upgrade", async (request, socket, head) => {
+    server.on("upgrade", (request, socket, head) => {
       const url = new URL(request.url ?? "/", "http://127.0.0.1");
-      const token = url.searchParams.get("token") ?? "";
-      const expected = await this.store.getPairingToken();
-      if (url.pathname !== "/relay" || token !== expected) {
-        socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+      if (
+        url.pathname !== "/relay" ||
+        !isAllowedOrigin(request.headers.origin)
+      ) {
+        socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
         socket.destroy();
         return;
       }
@@ -263,7 +282,8 @@ export class LocalServer {
       const body: HealthResponse = {
         ok: true,
         app: "gemini-vscode",
-        version: "0.1.0",
+        service: "gemini-vscode",
+        version: SERVER_VERSION,
         relayConnected: this.relayConnected,
         hasSession: await this.store.hasWebSession(),
         port: this.port,
@@ -290,9 +310,9 @@ export class LocalServer {
       this.sendJson(res, 400, { ok: false, error: "invalid json" });
       return;
     }
-    const expected = await this.store.getPairingToken();
-    if (!payload.pairing || payload.pairing !== expected) {
-      this.sendJson(res, 401, { ok: false, error: "pairing token mismatch" });
+    if (!isAllowedOrigin(req.headers.origin)) {
+      this.log(`Rejected sync from disallowed origin ${req.headers.origin}.`);
+      this.sendJson(res, 403, { ok: false, error: "Origin not allowed" });
       return;
     }
     if (payload.cookies && hasSessionCookie(payload.cookies)) {
@@ -325,10 +345,7 @@ export class LocalServer {
 
   private applyCors(req: http.IncomingMessage, res: http.ServerResponse): void {
     const origin = req.headers.origin ?? "";
-    if (
-      origin.startsWith("chrome-extension://") ||
-      origin.startsWith("moz-extension://")
-    ) {
+    if (origin && isAllowedOrigin(origin)) {
       res.setHeader("Access-Control-Allow-Origin", origin);
       res.setHeader("Access-Control-Allow-Headers", "Content-Type");
       res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");

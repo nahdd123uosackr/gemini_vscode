@@ -40,7 +40,7 @@ button {
   padding: 7px 10px;
   border: 0;
   border-radius: 6px;
-  background: #1a73e8;
+  background: #5f6368;
   color: #fff;
   font: inherit;
   font-weight: 600;
@@ -48,17 +48,15 @@ button {
 }
 
 button:hover {
-  background: #1765cc;
-}
-
-button.wide {
-  flex: none;
-  width: 100%;
-  background: #5f6368;
-}
-
-button.wide:hover {
   background: #4d5156;
+}
+
+button.primary {
+  background: #1a73e8;
+}
+
+button.primary:hover {
+  background: #1765cc;
 }
 
 #status {

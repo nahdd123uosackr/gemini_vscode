@@ -1,11 +1,12 @@
 import {
   buildGenerateRequest,
-  DEFAULT_PORT,
   deltaFromSnapshot,
   extractEvents,
   extractInitTokens,
   FrameParser,
   INIT_URL,
+  isGeminiServerHealth,
+  locateGeminiServer,
   messageForErrorCode,
   randomUuid,
   SERVER_PORTS,
@@ -18,11 +19,6 @@ import {
   type WebModelDef,
 } from "@gemini-vscode/core";
 
-interface Settings {
-  pairing: string;
-  port: number;
-}
-
 interface Status {
   relayConnected: boolean;
   lastSyncAt?: number;
@@ -31,19 +27,11 @@ interface Status {
 
 const TOKEN_CACHE_MS = 4 * 60 * 1000;
 const ALARM_NAME = "gemini-web-keepalive";
+const HEALTH_TIMEOUT_MS = 900;
 
 let socket: WebSocket | undefined;
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
-let portCursor = 0;
 const activeJobs = new Map<string, AbortController>();
-
-async function getSettings(): Promise<Settings> {
-  const stored = await chrome.storage.local.get(["gw_pairing", "gw_port"]);
-  return {
-    pairing: typeof stored.gw_pairing === "string" ? stored.gw_pairing : "",
-    port: typeof stored.gw_port === "number" ? stored.gw_port : DEFAULT_PORT,
-  };
-}
 
 async function setStatus(partial: Partial<Status>): Promise<void> {
   const data: Record<string, unknown> = {};
@@ -53,39 +41,60 @@ async function setStatus(partial: Partial<Status>): Promise<void> {
   await chrome.storage.local.set(data);
 }
 
-function candidatePorts(preferred: number): number[] {
-  const ports = [preferred, ...SERVER_PORTS.filter((p) => p !== preferred)];
-  return [...new Set(ports)];
+async function readHealth(port: number): Promise<unknown> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), HEALTH_TIMEOUT_MS);
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/health`, {
+      signal: controller.signal,
+    });
+    return await response.json();
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
-async function postSync(
-  payload: Omit<SyncPayload, "pairing">,
-): Promise<boolean> {
-  const { pairing, port } = await getSettings();
-  if (!pairing) {
-    await setStatus({ lastError: "Pairing token is not set." });
+/**
+ * Find the VS Code server with no pairing secret (the M365 companion model):
+ * probe the candidate ports and trust only the one answering as ours.
+ */
+async function locateServerPort(): Promise<number | null> {
+  const stored = await chrome.storage.local.get(["gw_serverPort"]);
+  const cached = typeof stored.gw_serverPort === "number" ? stored.gw_serverPort : null;
+  if (cached) {
+    const health = await readHealth(cached).catch(() => null);
+    if (isGeminiServerHealth(health)) return cached;
+  }
+  const found = await locateGeminiServer(readHealth, SERVER_PORTS).catch(() => null);
+  if (!found) return null;
+  await chrome.storage.local.set({ gw_serverPort: found.port });
+  return found.port;
+}
+
+async function postSync(payload: SyncPayload): Promise<boolean> {
+  const port = await locateServerPort();
+  if (!port) {
+    await setStatus({
+      lastError: "VS Code not reachable on 127.0.0.1 (open VS Code with Gemini Web enabled).",
+    });
     return false;
   }
-  for (const candidate of candidatePorts(port)) {
-    try {
-      const response = await fetch(`http://127.0.0.1:${candidate}/sync`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...payload, pairing } satisfies SyncPayload),
-      });
-      if (response.ok) {
-        await chrome.storage.local.set({ gw_port: candidate });
-        await setStatus({ lastSyncAt: Date.now(), lastError: "" });
-        return true;
-      }
-      await setStatus({ lastError: `VS Code rejected the sync (HTTP ${response.status}).` });
-      return false;
-    } catch {
-      // Port not listening yet; try the next candidate.
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/sync`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (response.ok) {
+      await setStatus({ lastSyncAt: Date.now(), lastError: "" });
+      return true;
     }
+    await setStatus({ lastError: `VS Code rejected the sync (HTTP ${response.status}).` });
+    return false;
+  } catch {
+    await setStatus({ lastError: "Could not reach the VS Code server." });
+    return false;
   }
-  await setStatus({ lastError: "Could not reach the VS Code pairing server." });
-  return false;
 }
 
 async function collectCookies(): Promise<SessionCookies> {
@@ -97,6 +106,12 @@ async function collectCookies(): Promise<SessionCookies> {
     }
   }
   return cookies;
+}
+
+function cookieHeader(cookies: SessionCookies): string {
+  return SESSION_COOKIE_NAMES.filter((name) => cookies[name])
+    .map((name) => `${name}=${cookies[name]}`)
+    .join("; ");
 }
 
 async function syncCookies(): Promise<{ ok: boolean; error?: string }> {
@@ -122,9 +137,7 @@ async function ensureTokens(force = false): Promise<InitTokens> {
   }
   const tokens = extractInitTokens(await response.text());
   if (!tokens.at) {
-    throw new Error(
-      "No SNlM0e token: sign in at gemini.google.com and try again.",
-    );
+    throw new Error("No SNlM0e token: sign in at gemini.google.com and try again.");
   }
   await chrome.storage.local.set({ gw_tokens: tokens, gw_tokensAt: Date.now() });
   void postSync({ tokens, source: "chrome-extension-init" });
@@ -217,23 +230,21 @@ function scheduleReconnect(): void {
   if (reconnectTimer) return;
   reconnectTimer = setTimeout(() => {
     reconnectTimer = undefined;
-    connectRelay();
+    void connectRelay();
   }, 3000);
 }
 
 async function connectRelay(): Promise<void> {
-  const { pairing, port } = await getSettings();
-  if (!pairing) return;
   if (socket && socket.readyState <= WebSocket.OPEN) return;
-  const ports = candidatePorts(port);
-  const target = ports[portCursor % ports.length];
-  portCursor++;
-
-  const ws = new WebSocket(`ws://127.0.0.1:${target}/relay?token=${encodeURIComponent(pairing)}`);
+  const port = await locateServerPort();
+  if (!port) {
+    scheduleReconnect();
+    return;
+  }
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/relay`);
   ws.onopen = () => {
     socket = ws;
-    portCursor = 0;
-    void chrome.storage.local.set({ gw_port: target });
+    void chrome.storage.local.set({ gw_serverPort: port });
     void setStatus({ relayConnected: true, lastError: "" });
     send({ type: "ready" });
   };
@@ -269,16 +280,17 @@ async function connectRelay(): Promise<void> {
   ws.onerror = () => ws.close();
 }
 
+async function heartbeat(): Promise<void> {
+  await syncCookies();
+  await connectRelay();
+}
+
 async function bootstrap(): Promise<void> {
   const existing = await chrome.alarms.get(ALARM_NAME);
   if (!existing) {
     await chrome.alarms.create(ALARM_NAME, { periodInMinutes: 0.5 });
   }
-  const { pairing } = await getSettings();
-  if (pairing) {
-    await syncCookies();
-    await connectRelay();
-  }
+  await heartbeat();
 }
 
 let syncDebounce: ReturnType<typeof setTimeout> | undefined;
@@ -291,13 +303,7 @@ chrome.cookies.onChanged.addListener((change) => {
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name !== ALARM_NAME) return;
-  void (async () => {
-    const { pairing } = await getSettings();
-    if (!pairing) return;
-    await syncCookies();
-    await connectRelay();
-  })();
+  if (alarm.name === ALARM_NAME) void heartbeat();
 });
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -307,21 +313,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         gw_tokens: message.tokens as InitTokens,
         gw_tokensAt: Date.now(),
       });
+      await postSync({ tokens: message.tokens as InitTokens, source: "chrome-extension-content" });
       await syncCookies();
       sendResponse({ ok: true });
-      return;
-    }
-    if (message?.type === "saveSettings") {
-      await chrome.storage.local.set({
-        gw_pairing: String(message.pairing ?? ""),
-        gw_port: Number(message.port) || DEFAULT_PORT,
-      });
-      socket?.close();
-      socket = undefined;
-      portCursor = 0;
-      const sync = await syncCookies();
-      await connectRelay();
-      sendResponse({ ok: sync.ok });
       return;
     }
     if (message?.type === "syncNow") {
@@ -333,7 +327,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           // Cookies synced; tokens refresh lazily on the next relay job.
         }
       }
+      await connectRelay();
       sendResponse(sync);
+      return;
+    }
+    if (message?.type === "copyCookies") {
+      const cookies = await collectCookies();
+      sendResponse({ cookieHeader: cookieHeader(cookies) });
       return;
     }
     if (message?.type === "openGemini") {
@@ -343,15 +343,15 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     }
     if (message?.type === "getStatus") {
       const stored = await chrome.storage.local.get([
-        "gw_pairing",
-        "gw_port",
+        "gw_serverPort",
         "gw_lastSyncAt",
         "gw_lastError",
       ]);
+      const cookies = await collectCookies();
       sendResponse({
-        pairingSet: Boolean(stored.gw_pairing),
-        port: stored.gw_port ?? DEFAULT_PORT,
+        port: stored.gw_serverPort ?? 0,
         relayConnected: socket?.readyState === WebSocket.OPEN,
+        hasGoogleSession: Boolean(cookies["__Secure-1PSID"]),
         lastSyncAt: stored.gw_lastSyncAt ?? 0,
         lastError: stored.gw_lastError ?? "",
       });

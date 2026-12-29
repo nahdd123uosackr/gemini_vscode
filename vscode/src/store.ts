@@ -70,17 +70,6 @@ export class SessionStore {
     this.fire();
   }
 
-  /** Pairing token shared with the browser extension; generated once. */
-  async getPairingToken(): Promise<string> {
-    const existing = await this.secrets.get(PAIRING_KEY);
-    if (existing) return existing;
-    const bytes = new Uint8Array(16);
-    crypto.getRandomValues(bytes);
-    const token = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-    await this.secrets.store(PAIRING_KEY, token);
-    return token;
-  }
-
   async hasWebSession(): Promise<boolean> {
     const cookies = await this.getCookies();
     return cookies ? hasSessionCookie(cookies) : false;
@@ -95,6 +84,7 @@ export class SessionStore {
     await this.secrets.delete(TOKENS_KEY);
     await this.secrets.delete(TOKENS_AT_KEY);
     await this.secrets.delete(API_KEY_KEY);
+    await this.secrets.delete(PAIRING_KEY); // legacy v0.1 pairing token
     this.fire();
   }
 

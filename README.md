@@ -14,14 +14,15 @@ VS Code Copilot Chat의 모델 선택 목록에 올리는 확장입니다. API �
 ```
 gemini_vscode/
 ├── packages/core/   Gemini 웹 프로토콜 코어 (토큰 파싱, StreamGenerate 요청/응답 파싱, 모델 카탈로그)
-├── vscode/          VS Code 확장 (LanguageModelChatProvider + 페어링 서버 + Accounts 메뉴)
+├── vscode/          VS Code 확장 (LanguageModelChatProvider + 로컬 서버 + Accounts 메뉴)
 └── browser/         Chrome 확장 (MV3) — 쿠키 동기화 + 릴레이 실행
 ```
 
 - VS Code 확장은 `vscode.lm.registerLanguageModelChatProvider`로 모델을 등록합니다.
   Copilot Chat 모델 피커에서 "Gemini Web" 모델을 고르면 됩니다.
 - Chrome 확장은 `__Secure-1PSID` / `__Secure-1PSIDTS` 쿠키와 페이지의 부트스트랩 값
-  (SNlM0e 등)을 **127.0.0.1 루프백 서버 + 페어링 토큰**으로 VS Code에 보냅니다.
+  (SNlM0e 등)을 **127.0.0.1 루프백 서버**로 VS Code에 보냅니다. 별도 페어링 설정 없이
+  확장이 후보 포트(47831~47833)의 `/health`를 확인해 서버를 자동 발견합니다 (M365 방식).
   세션 비밀값은 VS Code SecretStorage(운영체제 키체인)에만 저장됩니다.
 - 전송 방식(`geminiWeb.transport`):
   - `auto` (기본): Chrome 릴레이가 연결돼 있으면 Chrome 프로세스에서 요청을 실행하고,
@@ -46,11 +47,11 @@ bash scripts/package.sh   # releases/gemini-web-vscode.vsix + releases/gemini-we
 
 ## 사용법
 
-1. VS Code에서 **Gemini Web: Sign in with Browser** 명령 실행 (또는 상태바 ✨ 클릭)
-   → gemini.google.com이 열리고 페어링 안내가 표시됩니다.
-2. Chrome 확장 팝업에 **페어링 토큰**(`Gemini Web: Show Browser Pairing Token`으로 확인)과
-   포트(기본 47831)를 넣어 저장하면 자동 연결됩니다. gemini.google.com에 로그인돼 있으면
-   쿠키가 자동 동기화됩니다. (팝업의 "지금 쿠키 동기화" 버튼으로 수동 동기화도 가능합니다.)
+1. VS Code 확장과 Chrome 확장(둘 다 설치)만 있으면 됩니다. 토큰 복사·붙여넣기 같은
+   페어링 절차는 없습니다.
+2. VS Code를 켜 둔 채 gemini.google.com에 로그인하면 쿠키가 자동으로 동기화됩니다.
+   VS Code를 나중에 켜도 확장이 주기적으로 다시 찾아 동기화합니다.
+   (팝업의 **VS Code에 동기화** 클릭, 또는 명령 **Gemini Web: Sign in with Browser**로도 가능)
 3. Copilot Chat을 열고 모델 피커에서 Gemini 모델을 선택해 대화합니다.
 4. 연결 확인: **Gemini Web: Test Connection**
 
@@ -74,17 +75,20 @@ AI Studio API 키(`Gemini Web: Set Gemini API Key`)를 넣으면 공식 API 모�
 | 설정 | 기본값 | 설명 |
 | --- | --- | --- |
 | `geminiWeb.transport` | `auto` | `auto` / `direct` / `relay` |
-| `geminiWeb.port` | `47831` | 루프백 페어링 서버 포트 (바쁘면 다음 포트로 폴백) |
+| `geminiWeb.port` | `47831` | 루프백 로컬 서버 기본 포트 (바쁘면 다음 포트로 폴백, 확장이 자동 발견) |
 | `geminiWeb.hl` | `""` | Gemini 언어 (`""`면 계정 언어) |
 | `geminiWeb.maxTranscriptChars` | `120000` | 1회 요청에 보내는 대화 기록 최대 문자 |
 
 ## 보안 메모
 
-- 서버는 `127.0.0.1`에만 바인딩되고, 동기화/릴레이 연결 모두 페어링 토큰이 필요합니다.
+- 서버는 `127.0.0.1`에만 바인딩됩니다. 공유 비밀값 대신, 확장은 `/health`의
+  `service` 마커로 서버를 확인하고, 서버는 확장 Origin(`chrome-extension://` 등)만
+  허용합니다. 웹 페이지가 브라우저를 거쳐 세션을 덮어쓸 수는 없지만, Origin 없는
+  로컬 프로세스 호출은 신뢰 전제이므로 공용 머신에서는 주의하세요.
 - 쿠키·API 키는 VS Code SecretStorage에만 저장됩니다. 설정 파일이나 로그에 쓰지 않습니다.
 - **Gemini Web: Sign Out**을 실행하면 저장된 세션 정보가 모두 삭제됩니다.
 
-## 한계 (v0.1)
+## 한계 (v0.2)
 
 - 이미지 입력은 아직 미지원입니다 (웹 업로드 프로토콜이 별도라 첨부는 플레이스홀더로 표시).
 - 웹 모델은 텍스트 전용이라 에이전트 도구 호출(`toolCalling`)을 선언하지 않습니다.
@@ -106,6 +110,7 @@ bash scripts/package.sh
 
 Unofficial VS Code extension that brings your gemini.google.com session (Free / AI Pro /
 Ultra) into Copilot Chat as language models, plus a Chrome MV3 companion that syncs the
-session cookies over a pairing-token-guarded loopback server and can relay requests through
+session cookies over a loopback server it discovers automatically (no pairing secret,
+health-checked ports and an extension-Origin allowlist, like the M365 companion) and can relay requests through
 Chrome. An optional AI Studio API-key mode uses the official Gemini API. Not affiliated with
 Google; use at your own risk and responsibility under Google's terms.

@@ -1,7 +1,7 @@
 {
   "name": "gemini-web-vscode",
   "displayName": "Gemini Web for VS Code (unofficial)",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Use your gemini.google.com session (Google AI Free / Pro / Ultra) as chat models in VS Code Copilot Chat. No API key needed. Unofficial; not affiliated with Google.",
   "publisher": "nahdd123uosackr",
   "license": "MIT",
@@ -92,8 +92,8 @@
         "title": "Gemini Web: Test Connection"
       },
       {
-        "command": "geminiWeb.showPairingToken",
-        "title": "Gemini Web: Show Browser Pairing Token"
+        "command": "geminiWeb.connectionStatus",
+        "title": "Gemini Web: Show Connection Status"
       },
       {
         "command": "geminiWeb.openWeb",
@@ -118,7 +118,7 @@
           "default": 47831,
           "minimum": 1024,
           "maximum": 65535,
-          "description": "Preferred loopback port for the pairing server. Falls back to the next ports if busy; the Chrome extension auto-detects them."
+          "description": "Preferred loopback port for the local server. Falls back to the next ports if busy; the Chrome extension finds it automatically via /health."
         },
         "geminiWeb.hl": {
           "type": "string",

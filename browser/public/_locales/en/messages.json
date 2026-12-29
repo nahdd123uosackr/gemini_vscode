@@ -11,37 +11,49 @@
     "message": "Gemini Web for VS Code",
     "description": "Action button tooltip"
   },
-  "popupPairingLabel": {
-    "message": "Pairing token (from VS Code)",
-    "description": "Pairing token field label"
-  },
-  "popupPortLabel": {
-    "message": "VS Code port",
-    "description": "Port field label"
-  },
-  "popupSave": {
-    "message": "Save & connect",
-    "description": "Save pairing settings button"
-  },
-  "popupSync": {
-    "message": "Sync cookies now",
-    "description": "Sync button"
-  },
   "popupOpen": {
     "message": "Open gemini.google.com",
     "description": "Open Gemini button"
   },
+  "popupSync": {
+    "message": "Sync to VS Code",
+    "description": "Sync button"
+  },
+  "popupCopyCookies": {
+    "message": "Copy cookies",
+    "description": "Copy cookies fallback button"
+  },
+  "popupCopied": {
+    "message": "Copied",
+    "description": "Copied feedback"
+  },
   "popupHint": {
-    "message": "In VS Code run “Gemini Web: Show Browser Pairing Token”, paste it here, sign in at gemini.google.com, then sync.",
+    "message": "No pairing setup: keep VS Code running with Gemini Web enabled, sign in at gemini.google.com, and the session syncs automatically.",
     "description": "Setup hint"
   },
+  "statusVsCodeOn": {
+    "message": "VS Code reachable",
+    "description": "VS Code server status"
+  },
+  "statusVsCodeOff": {
+    "message": "VS Code not reachable (open VS Code)",
+    "description": "VS Code server status"
+  },
   "statusRelayOn": {
-    "message": "Relay connected to VS Code",
+    "message": "Relay connected",
     "description": "Relay status"
   },
   "statusRelayOff": {
     "message": "Relay not connected",
     "description": "Relay status"
+  },
+  "statusGoogleOn": {
+    "message": "Signed in to Google",
+    "description": "Google session status"
+  },
+  "statusGoogleOff": {
+    "message": "Not signed in to gemini.google.com",
+    "description": "Google session status"
   },
   "statusSynced": {
     "message": "Session synced",

@@ -53,7 +53,7 @@ export function activate(context: vscode.ExtensionContext): void {
       md.appendMarkdown(
         `- Browser relay: ${server.relayConnected ? "connected" : "disconnected"}\n`,
       );
-      md.appendMarkdown(`- Pairing server: 127.0.0.1:${server.port}\n\n`);
+      md.appendMarkdown(`- Local server: 127.0.0.1:${server.port}\n\n`);
       md.appendMarkdown("Click to sign in with the browser.");
       statusBar.tooltip = md;
       if (hasSession || hasApiKey) {
@@ -79,14 +79,14 @@ export function activate(context: vscode.ExtensionContext): void {
   void server
     .start(preferredPort)
     .then((port) => {
-      log(`Pairing server listening on 127.0.0.1:${port}.`);
+      log(`Local server listening on 127.0.0.1:${port}.`);
       updateStatusBar();
     })
     .catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
-      log(`Pairing server failed: ${message}`);
+      log(`Local server failed: ${message}`);
       void vscode.window.showWarningMessage(
-        "Gemini Web: could not start the loopback pairing server. Browser sync is unavailable; paste cookies manually instead.",
+        "Gemini Web: could not start the loopback server. Browser sync is unavailable; paste cookies manually instead.",
       );
     });
   updateStatusBar();

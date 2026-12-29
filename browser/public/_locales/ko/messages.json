@@ -11,37 +11,49 @@
     "message": "Gemini Web for VS Code",
     "description": "액션 버튼 툴팁"
   },
-  "popupPairingLabel": {
-    "message": "페어링 토큰 (VS Code에서 확인)",
-    "description": "페어링 토큰 입력 라벨"
-  },
-  "popupPortLabel": {
-    "message": "VS Code 포트",
-    "description": "포트 입력 라벨"
-  },
-  "popupSave": {
-    "message": "저장 및 연결",
-    "description": "페어링 설정 저장 버튼"
-  },
-  "popupSync": {
-    "message": "지금 쿠키 동기화",
-    "description": "동기화 버튼"
-  },
   "popupOpen": {
     "message": "gemini.google.com 열기",
     "description": "Gemini 열기 버튼"
   },
+  "popupSync": {
+    "message": "VS Code에 동기화",
+    "description": "동기화 버튼"
+  },
+  "popupCopyCookies": {
+    "message": "쿠키 복사",
+    "description": "쿠키 복사 버튼 (폴백)"
+  },
+  "popupCopied": {
+    "message": "복사됨",
+    "description": "복사 완료 피드백"
+  },
   "popupHint": {
-    "message": "VS Code에서 “Gemini Web: Show Browser Pairing Token”을 실행해 토큰을 복사한 뒤 여기에 붙여넣고, gemini.google.com에 로그인한 후 동기화하세요.",
+    "message": "페어링 설정 없음: VS Code에서 Gemini Web 확장을 켜 둔 채 gemini.google.com에 로그인하면 세션이 자동으로 동기화됩니다.",
     "description": "설정 안내"
   },
+  "statusVsCodeOn": {
+    "message": "VS Code 연결 가능",
+    "description": "VS Code 서버 상태"
+  },
+  "statusVsCodeOff": {
+    "message": "VS Code에 연결할 수 없음 (VS Code를 여세요)",
+    "description": "VS Code 서버 상태"
+  },
   "statusRelayOn": {
-    "message": "VS Code에 릴레이 연결됨",
+    "message": "릴레이 연결됨",
     "description": "릴레이 상태"
   },
   "statusRelayOff": {
     "message": "릴레이 연결 안 됨",
     "description": "릴레이 상태"
+  },
+  "statusGoogleOn": {
+    "message": "Google 로그인됨",
+    "description": "Google 세션 상태"
+  },
+  "statusGoogleOff": {
+    "message": "gemini.google.com에 로그인 안 됨",
+    "description": "Google 세션 상태"
   },
   "statusSynced": {
     "message": "세션 동기화됨",

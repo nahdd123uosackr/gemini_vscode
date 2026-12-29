@@ -15,20 +15,13 @@ export interface CommandContext {
   log: (message: string) => void;
 }
 
-/** Open the sign-in page and tell the user how to pair the browser extension. */
-export async function openSignInPage(ctx: CommandContext): Promise<string> {
-  const pairing = await ctx.store.getPairingToken();
+/** Open the sign-in page; the browser extension syncs the session automatically. */
+export async function openSignInPage(ctx: CommandContext): Promise<void> {
   await vscode.env.openExternal(vscode.Uri.parse(GEMINI_WEB_URL));
-  const choice = await vscode.window.showInformationMessage(
-    `Gemini Web pairing server: 127.0.0.1:${ctx.server.port}. ` +
-      "In the Chrome extension popup, paste the pairing token, then click Sync. " +
-      "This window closes by itself once the session arrives.",
-    "Copy Pairing Token",
+  void vscode.window.showInformationMessage(
+    "Sign in at gemini.google.com. If the Gemini Web Chrome extension is installed, " +
+      "the session syncs to VS Code automatically once it finds this extension's local server.",
   );
-  if (choice === "Copy Pairing Token") {
-    await vscode.env.clipboard.writeText(pairing);
-  }
-  return pairing;
 }
 
 export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
@@ -101,10 +94,18 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
   );
 
   disposables.push(
-    vscode.commands.registerCommand("geminiWeb.showPairingToken", async () => {
-      const pairing = await ctx.store.getPairingToken();
+    vscode.commands.registerCommand("geminiWeb.connectionStatus", async () => {
+      const hasSession = await ctx.store.hasWebSession();
+      const hasApiKey = Boolean(await ctx.store.getApiKey());
       const doc = await vscode.workspace.openTextDocument({
-        content: `Gemini Web pairing\n\nPort:     ${ctx.server.port}\nToken:    ${pairing}\n\nPaste the token into the Chrome extension popup (Gemini Web companion), then click Sync cookies.\n`,
+        content:
+          `Gemini Web connection\n\n` +
+          `Local server: 127.0.0.1:${ctx.server.port} (0.0.0.0 bind: no, loopback only)\n` +
+          `Browser relay: ${ctx.server.relayConnected ? "connected" : "not connected"}\n` +
+          `Web session: ${hasSession ? "synced" : "not synced"}\n` +
+          `API key: ${hasApiKey ? "set" : "not set"}\n\n` +
+          "No pairing token: the Chrome extension finds the server by probing " +
+          "127.0.0.1 ports and checking its /health service marker.\n",
         language: "plaintext",
       });
       await vscode.window.showTextDocument(doc, { preview: true });
