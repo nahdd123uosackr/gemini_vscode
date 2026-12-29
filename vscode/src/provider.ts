@@ -405,8 +405,13 @@ export class GeminiChatProvider
     // extensions) arrive in options.tools; our own workspace tools are added
     // even when the host did not forward them.
     const disableExtraTools = options.modelOptions?.geminiDisableExtraTools === true;
-    const ownTools = disableExtraTools ? [] : this.extraToolsProvider();
     const offeredTools = options.tools ?? [];
+    // Plain chat offers no tools: adding our own tool catalog there would
+    // spend thousands of prompt tokens per message and can trigger unwanted
+    // tool calls. Only extend the catalog when the host is actually in a
+    // tool-capable turn (agent mode).
+    const ownTools =
+      disableExtraTools || offeredTools.length === 0 ? [] : this.extraToolsProvider();
     const mergedTools = [
       ...offeredTools,
       ...ownTools.filter((tool) => !offeredTools.some((offered) => offered.name === tool.name)),
@@ -633,11 +638,40 @@ export class GeminiChatProvider
         );
       }
     } catch (error) {
-      flushText();
-      if (abort.signal.aborted || toolCallEmitted) return;
+      if (abort.signal.aborted || toolCallEmitted) {
+        flushText();
+        return;
+      }
       const message = error instanceof Error ? error.message : String(error);
       this.markModelUnavailable(model.id, error);
       this.log(`Chat request failed (model=${model.id}): ${message}`);
+      const transient = isTransientRelayFailure(error);
+      const code = error instanceof GeminiWebError ? error.code : undefined;
+      const fatal =
+        !transient ||
+        code === 1173 ||
+        code === 1037 ||
+        code === 1050 ||
+        code === 1052 ||
+        code === 1060 ||
+        code === 1095;
+      if (fatal && catalog.callable.has("task_complete")) {
+        // Agent/autopilot hosts auto-retry failed turns; a persistent 1173 or
+        // rate-limit rejection would burn quota in a loop. Surface the error
+        // as the final answer and close the task instead of throwing.
+        const notice = `⚠️ Gemini Web stopped this turn: ${message}`;
+        pendingText += (pendingText ? "\n\n" : "") + notice;
+        textChars += notice.length;
+        flushText();
+        this.log(`Stopped autopilot retry loop after fatal error (${code ?? message.slice(0, 60)}).`);
+        progress.report(
+          new vscode.LanguageModelToolCallPart(randomUUID(), "task_complete", {
+            summary: `Stopped after Gemini Web error: ${message.slice(0, 100)}`,
+          }),
+        );
+        return;
+      }
+      flushText();
       throw error instanceof Error ? error : new Error(message);
     } finally {
       cancellation.dispose();
@@ -773,7 +807,7 @@ export async function runGeminiTurn(
   // was emitted yet. The cookies error stays outside the retry: it is a
   // configuration problem, not a size problem.
   const caps: number[] = [];
-  for (let cap = configuredCap; cap >= 4_000 && caps.length < 5; cap = Math.floor(cap / 2)) {
+  for (let cap = configuredCap; cap >= 4_000 && caps.length < 4; cap = Math.floor(cap / 2)) {
     caps.push(cap);
   }
   if (caps.length === 0) caps.push(configuredCap);

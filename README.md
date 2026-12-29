@@ -163,6 +163,18 @@ Copilot Chat **Agent 모드에서는 도구 호출(tool use)도 동작합니다.
 `inlineCompletions.maxLines`, `inlineCompletions.timeoutMs`, `inlineCompletions.model`,
 `inlineCompletions.disabledLanguages`, `debug.deep`, `notifications.tokenExpiry`.
 
+## 사용량 절약 팁
+
+Gemini 웹 사용량은 매 요청의 프롬프트 토큰과 에이전트의 도구 호출 횟수에 비례합니다.
+v0.10.2부터 일반 채팅에는 자체 도구 목록을 붙이지 않고, 치명적 오류(1173/1095/한도 초과 등)로
+에이전트가 자동 재시도 루프를 돌지 않도록 오류 안내와 함께 턴을 종료합니다.
+
+- 큰 PDF/파일은 통째로 읽지 말고 필요한 페이지만 요약해 달라고 하거나 새 채팅에서 시작하세요.
+- 단순 질의응답은 Agent/자동 모드 대신 일반 Chat 모드를 사용하세요(도구 프로토콜 수십 KB 절약).
+- `geminiWeb.maxTranscriptChars`를 `40000` 정도로 낮추고, `geminiWeb.context.autoRetrieve`를
+  끄거나 `context.maxChars`를 `2000` 정도로 줄이면 요청당 토큰을 크게 줄일 수 있습니다.
+- 인라인 완성·자동 커밋·서브에이전트는 필요할 때만 켜세요.
+
 ## 보안 메모
 
 - 서버는 `127.0.0.1`에만 바인딩됩니다. 공유 비밀값 대신, 확장은 `/health`의
