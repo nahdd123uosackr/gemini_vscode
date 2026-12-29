@@ -8,6 +8,38 @@ export type ChatRole = "system" | "user" | "assistant";
 export interface ChatMessageLike {
   role: ChatRole;
   text: string;
+  /** Tool calls the assistant already made (rendered back in the transcript). */
+  toolCalls?: readonly { name: string; input: unknown }[];
+  /** Tool results VS Code fed back after those calls. */
+  toolResults?: readonly { name: string; text: string }[];
+}
+
+function toolCallLine(call: { name: string; input: unknown }): string {
+  let json = "{}";
+  try {
+    json = JSON.stringify(call.input ?? {});
+  } catch {
+    json = "{}";
+  }
+  return `Tool call: \`\`\`${call.name}\n${json}\n\`\`\``;
+}
+
+function toolResultBlock(result: { name: string; text: string }): string {
+  return `<tool_response name="${result.name}">\n${result.text}\n</tool_response>`;
+}
+
+function messageHasContent(message: ChatMessageLike): boolean {
+  return Boolean(
+    message.text.trim() || message.toolCalls?.length || message.toolResults?.length,
+  );
+}
+
+function renderTurnText(message: ChatMessageLike): string {
+  const sections: string[] = [];
+  if (message.text.trim()) sections.push(message.text.trim());
+  for (const call of message.toolCalls ?? []) sections.push(toolCallLine(call));
+  for (const result of message.toolResults ?? []) sections.push(toolResultBlock(result));
+  return sections.join("\n\n");
 }
 
 const ROLE_LABEL: Record<ChatRole, string> = {
@@ -29,11 +61,11 @@ export function flattenTranscript(
     .filter((m) => m.role === "system" && m.text.trim())
     .map((m) => m.text.trim())
     .join("\n\n");
-  const turns = messages.filter((m) => m.role !== "system" && m.text.trim());
+  const turns = messages.filter((m) => m.role !== "system" && messageHasContent(m));
 
   let prompt: string;
   if (turns.length <= 1) {
-    prompt = turns[0]?.text.trim() ?? "";
+    prompt = turns[0] ? renderTurnText(turns[0]) : "";
     if (system) {
       prompt = `System instructions:\n${system}\n\n${prompt}`;
     }
@@ -47,7 +79,7 @@ export function flattenTranscript(
     "",
   );
   for (const turn of turns) {
-    lines.push(`${ROLE_LABEL[turn.role]}: ${turn.text.trim()}`, "");
+    lines.push(`${ROLE_LABEL[turn.role]}: ${renderTurnText(turn)}`, "");
   }
   lines.push("Assistant:");
   prompt = lines.join("\n");
@@ -73,13 +105,14 @@ export function toApiContents(messages: readonly ChatMessageLike[]): ApiContents
     .join("\n\n");
   const contents: ApiContents["contents"] = [];
   for (const message of messages) {
-    if (message.role === "system" || !message.text.trim()) continue;
+    if (message.role === "system" || !messageHasContent(message)) continue;
     const role = message.role === "assistant" ? "model" : "user";
+    const text = renderTurnText(message);
     const last = contents[contents.length - 1];
     if (last && last.role === role) {
-      last.parts.push({ text: message.text.trim() });
+      last.parts.push({ text });
     } else {
-      contents.push({ role, parts: [{ text: message.text.trim() }] });
+      contents.push({ role, parts: [{ text }] });
     }
   }
   if (contents.length === 0 || contents[0].role !== "user") {

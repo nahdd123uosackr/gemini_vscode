@@ -19,6 +19,10 @@ import {
   parseCookieInput,
   pickSessionCookies,
   parseResponseText,
+  buildToolCatalog,
+  buildToolProtocolInstructions,
+  buildToolProtocolReminder,
+  ToolCallDecoder,
   streamGeminiWeb,
 } from "../dist/index.js";
 
@@ -313,4 +317,111 @@ test("streamGeminiWeb streams cumulative snapshots as deltas", async () => {
   assert.equal(seen.join(""), "Hello");
   assert.equal(result.text, "Hello");
   assert.equal(result.cid, "c123");
+});
+
+test("buildToolCatalog dedupes and instructions describe the fenced protocol", () => {
+  const catalog = buildToolCatalog([
+    { name: "read_file", description: "Read a file", inputSchema: { type: "object" } },
+    { name: "read_file", description: "duplicate" },
+    { name: "", description: "nameless" },
+    { name: "run_in_terminal" },
+  ]);
+  assert.deepEqual([...catalog.callable].sort(), ["read_file", "run_in_terminal"]);
+  const instructions = buildToolProtocolInstructions(catalog);
+  assert.ok(instructions.includes("read_file"));
+  assert.ok(instructions.includes("```read_file"));
+  assert.ok(instructions.includes('"type":"object"'));
+  assert.ok(buildToolProtocolReminder(catalog, true).includes("reply with just that"));
+  assert.equal(buildToolProtocolInstructions(buildToolCatalog(undefined)), "");
+});
+
+function collectDecoder(names) {
+  const texts = [];
+  const calls = [];
+  const decoder = new ToolCallDecoder(
+    new Set(names),
+    (d) => texts.push(d),
+    (c) => calls.push(c),
+  );
+  return { decoder, texts, calls };
+}
+
+test("ToolCallDecoder passes prose through untouched when no call appears", () => {
+  const { decoder, texts, calls } = collectDecoder(["read_file"]);
+  decoder.push("Here is " );
+  decoder.push("the summary.");
+  decoder.finish();
+  assert.equal(texts.join(""), "Here is the summary.");
+  assert.equal(calls.length, 0);
+});
+
+test("ToolCallDecoder detects a fenced call split across chunks", () => {
+  const { decoder, texts, calls } = collectDecoder(["read_file"]);
+  const pieces = [
+    "I'll read it first.\n\n``",
+    "`read_file\n{\"path\": ",
+    "\"src/index.ts\"}\n```",
+    "\nTrailing prose that must be dropped.",
+  ];
+  for (const piece of pieces) decoder.push(piece);
+  decoder.finish();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].name, "read_file");
+  assert.deepEqual(calls[0].input, { path: "src/index.ts" });
+  assert.ok(texts.join("").startsWith("I'll read it first."));
+  assert.ok(!texts.join("").includes("Trailing prose"));
+});
+
+test("ToolCallDecoder accepts the marker form and rejects unknown tools", () => {
+  const ok = collectDecoder(["read_file"]);
+  ok.decoder.push('go <gemini_tool_call>{"name":"read_file","input":{"path":"a.ts"}}');
+  ok.decoder.finish();
+  assert.equal(ok.calls.length, 1);
+  assert.deepEqual(ok.calls[0].input, { path: "a.ts" });
+
+  const unknown = collectDecoder(["read_file"]);
+  unknown.decoder.push("```other_tool\n{\"x\":1}\n```");
+  unknown.decoder.finish();
+  assert.equal(unknown.calls.length, 0);
+  assert.ok(unknown.texts.join("").includes("other_tool"));
+});
+
+test("ToolCallDecoder flushes an incomplete call as text on finish", () => {
+  const { decoder, texts, calls } = collectDecoder(["read_file"]);
+  decoder.push("intro\n```read_file\n{\"path\": ");
+  decoder.finish();
+  assert.equal(calls.length, 0);
+  assert.ok(texts.join("").includes("read_file"));
+});
+
+test("ToolCallDecoder accepts a fence closed by end-of-stream (cleanText strips trailing fence)", () => {
+  const { decoder, texts, calls } = collectDecoder(["read_file"]);
+  decoder.push("\n\n```read_file\n{\"path\": \"a.ts\"}");
+  decoder.finish();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].input, { path: "a.ts" });
+  assert.ok(!texts.join("").includes("read_file"));
+});
+
+test("flattenTranscript renders tool calls and results, keeps tool-only turns", () => {
+  const out = flattenTranscript(
+    [
+      { role: "user", text: "summarize src/index.ts" },
+      {
+        role: "assistant",
+        text: "",
+        toolCalls: [{ name: "read_file", input: { path: "src/index.ts" } }],
+      },
+      {
+        role: "user",
+        text: "",
+        toolResults: [{ name: "read_file", text: "export const x = 1;" }],
+      },
+    ],
+    120_000,
+  );
+  assert.ok(out.includes("```read_file"));
+  assert.ok(out.includes('"path":"src/index.ts"'));
+  assert.ok(out.includes('<tool_response name="read_file">'));
+  assert.ok(out.includes("export const x = 1;"));
 });

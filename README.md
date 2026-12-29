@@ -61,6 +61,13 @@ Chrome 확장이 없으면 **Gemini Web: Paste Session Cookies**로 `__Secure-1P
 AI Studio API 키(`Gemini Web: Set Gemini API Key`)를 넣으면 공식 API 모델
 (Gemini 2.5 Flash/Pro 등)도 모델 피커에 함께 나타납니다.
 
+Copilot Chat **Agent 모드에서는 도구 호출(tool use)도 동작합니다.** 웹/API 채팅에는
+네이티브 function-calling이 없으므로, VS Code가 이번 턴에 제공하는 도구 목록
+(`options.tools`)을 프롬프트에 설명하고 모델이 도구 이름의 fenced block으로 호출하면
+그것을 `LanguageModelToolCallPart`로 변환해 VS Code가 실제로 실행합니다
+(M365 Copilot VS Code 확장의 텍스트 프로토콜 방식 참조). 도구 결과는 다음 요청의
+`<tool_response>` 블록으로 모델에 전달됩니다.
+
 ## 모델
 
 | 모델 | 티어 | 비고 |
@@ -89,7 +96,7 @@ AI Studio API 키(`Gemini Web: Set Gemini API Key`)를 넣으면 공식 API 모�
 - 쿠키·API 키는 VS Code SecretStorage에만 저장됩니다. 설정 파일이나 로그에 쓰지 않습니다.
 - **Gemini Web: Sign Out**을 실행하면 저장된 세션 정보가 모두 삭제됩니다.
 
-## 한계 (v0.6)
+## 한계 (v0.7)
 
 - 이미지 입력은 아직 미지원입니다 (웹 업로드 프로토콜이 별도라 첨부는 플레이스홀더로 표시).
 - 웹 모델은 텍스트 전용이라 에이전트 도구 호출(`toolCalling`)을 선언하지 않습니다.

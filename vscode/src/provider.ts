@@ -1,6 +1,10 @@
+import { randomUUID } from "node:crypto";
 import * as vscode from "vscode";
 import {
   API_MODELS,
+  buildToolCatalog,
+  buildToolProtocolInstructions,
+  buildToolProtocolReminder,
   describeApiModel,
   describeWebModel,
   findApiModel,
@@ -8,8 +12,10 @@ import {
   flattenTranscript,
   streamGeminiApi,
   streamGeminiWeb,
+  ToolCallDecoder,
   WEB_MODELS,
   type ChatMessageLike,
+  type ToolCatalog,
 } from "@gemini-vscode/core";
 import type { LocalServer } from "./server.js";
 import type { SessionStore } from "./store.js";
@@ -37,12 +43,53 @@ export function getHl(): string | undefined {
   return hl || undefined;
 }
 
+const MAX_TOOL_RESULT_CHARS = 20_000;
+
+/** Tool result parts can be non-text (prompt-tsx trees, binary data); keep the text, summarize the rest in one line. */
+function toolResultToText(content: readonly unknown[]): string {
+  const out: string[] = [];
+  for (const part of content) {
+    if (part instanceof vscode.LanguageModelTextPart) {
+      out.push(part.value);
+    } else if (part instanceof vscode.LanguageModelDataPart) {
+      out.push(`[binary data: ${part.mimeType}]`);
+    } else if (part && typeof part === "object" && "value" in part) {
+      const value = (part as { value: unknown }).value;
+      out.push(typeof value === "string" ? value : safeJson(value));
+    } else {
+      out.push(safeJson(part));
+    }
+  }
+  const text = out.filter(Boolean).join("\n");
+  return text.length > MAX_TOOL_RESULT_CHARS
+    ? `${text.slice(0, MAX_TOOL_RESULT_CHARS)}\n… (tool result truncated)`
+    : text;
+}
+
+function safeJson(value: unknown): string {
+  try {
+    return JSON.stringify(value) ?? "(unserializable result)";
+  } catch {
+    return "(unserializable result)";
+  }
+}
+
 /** Flatten VS Code chat message parts into the core message shape. */
 export function toChatMessages(
   messages: readonly vscode.LanguageModelChatRequestMessage[],
 ): ChatMessageLike[] {
+  const callNames = new Map<string, string>();
+  for (const message of messages) {
+    for (const part of message.content) {
+      if (part instanceof vscode.LanguageModelToolCallPart) {
+        callNames.set(part.callId, part.name);
+      }
+    }
+  }
   return messages.map((message) => {
     const chunks: string[] = [];
+    const toolCalls: NonNullable<ChatMessageLike["toolCalls"]>[number][] = [];
+    const toolResults: NonNullable<ChatMessageLike["toolResults"]>[number][] = [];
     for (const part of message.content) {
       if (part instanceof vscode.LanguageModelTextPart) {
         chunks.push(part.value);
@@ -50,13 +97,25 @@ export function toChatMessages(
         // The web protocol needs a separate upload flow; note it instead of
         // dropping the attachment silently.
         chunks.push(`[attached ${part.mimeType} image]`);
+      } else if (part instanceof vscode.LanguageModelToolCallPart) {
+        toolCalls.push({ name: part.name, input: part.input });
+      } else if (part instanceof vscode.LanguageModelToolResultPart) {
+        toolResults.push({
+          name: callNames.get(part.callId) ?? part.callId,
+          text: toolResultToText(part.content),
+        });
       }
     }
-    const text = chunks.join("");
-    if (message.role === vscode.LanguageModelChatMessageRole.Assistant) {
-      return { role: "assistant", text };
-    }
-    return { role: "user", text };
+    const base: ChatMessageLike = {
+      role:
+        message.role === vscode.LanguageModelChatMessageRole.Assistant
+          ? "assistant"
+          : "user",
+      text: chunks.join(""),
+    };
+    if (toolCalls.length) base.toolCalls = toolCalls;
+    if (toolResults.length) base.toolResults = toolResults;
+    return base;
   });
 }
 
@@ -99,7 +158,7 @@ export class GeminiChatProvider
         tooltip: text.tooltip,
         maxInputTokens: model.maxInputTokens,
         maxOutputTokens: MAX_OUTPUT_TOKENS,
-        capabilities: { imageInput: false, toolCalling: false },
+        capabilities: { imageInput: false, toolCalling: true },
       });
     }
     for (const model of API_MODELS) {
@@ -113,7 +172,7 @@ export class GeminiChatProvider
         tooltip: text.tooltip,
         maxInputTokens: model.maxInputTokens,
         maxOutputTokens: MAX_OUTPUT_TOKENS,
-        capabilities: { imageInput: false, toolCalling: false },
+        capabilities: { imageInput: false, toolCalling: true },
       });
     }
     return models;
@@ -122,12 +181,16 @@ export class GeminiChatProvider
   async provideLanguageModelChatResponse(
     model: vscode.LanguageModelChatInformation,
     messages: readonly vscode.LanguageModelChatRequestMessage[],
-    _options: vscode.ProvideLanguageModelChatResponseOptions,
+    options: vscode.ProvideLanguageModelChatResponseOptions,
     progress: vscode.Progress<vscode.LanguageModelResponsePart>,
     token: vscode.CancellationToken,
   ): Promise<void> {
     const abort = new AbortController();
     const cancellation = token.onCancellationRequested(() => abort.abort());
+    // The turn ends as soon as a tool call is complete: VS Code runs the tool
+    // and re-invokes us with its result, so trailing invented output is cut.
+    const turnAbort = new AbortController();
+    abort.signal.addEventListener("abort", () => turnAbort.abort(), { once: true });
 
     const debug = isDebug();
     const debugLog = (message: string): void => {
@@ -136,8 +199,21 @@ export class GeminiChatProvider
     let textChars = 0;
     let thoughtsChars = 0;
     let chunkCount = 0;
+    let toolCallEmitted = false;
     const startedAt = Date.now();
-    debugLog(`chat request: model=${model.id} messages=${messages.length}`);
+    // All tools active this turn (editor natives, agent mode, MCP, other
+    // extensions) arrive in options.tools; describe them all in the prompt.
+    const catalog: ToolCatalog = buildToolCatalog(options.tools);
+    const toolsRequired =
+      options.toolMode === vscode.LanguageModelChatToolMode.Required;
+    const toolContext = {
+      instructions: buildToolProtocolInstructions(catalog),
+      reminder: buildToolProtocolReminder(catalog, toolsRequired),
+    };
+    debugLog(
+      `chat request: model=${model.id} messages=${messages.length} ` +
+        `tools=${catalog.entries.length} toolMode=${toolsRequired ? "required" : "auto"}`,
+    );
 
     // Thoughts are buffered and emitted as a collapsible block before the
     // first text delta, so reasoning never pollutes the answer body.
@@ -152,29 +228,46 @@ export class GeminiChatProvider
         ),
       );
     };
-    const callbacks = {
-      onText: (delta: string) => {
-        textChars += delta.length;
-        chunkCount += 1;
+    const emitText = (delta: string): void => {
+      textChars += delta.length;
+      chunkCount += 1;
+      emitThoughts();
+      progress.report(new vscode.LanguageModelTextPart(delta));
+    };
+    const toolDecoder = new ToolCallDecoder(
+      catalog.callable,
+      emitText,
+      (call) => {
+        toolCallEmitted = true;
         emitThoughts();
-        progress.report(new vscode.LanguageModelTextPart(delta));
+        debugLog(`tool call: ${call.name} ${JSON.stringify(call.input).slice(0, 200)}`);
+        this.log(`Tool call requested: ${call.name}`);
+        progress.report(
+          new vscode.LanguageModelToolCallPart(randomUUID(), call.name, call.input),
+        );
+        turnAbort.abort();
       },
+    );
+    const callbacks = {
+      onText: (delta: string) => toolDecoder.push(delta),
       onThoughts: (delta: string) => {
         thoughtsChars += delta.length;
         thoughts += delta;
       },
       onLog: (message: string) => debugLog(message),
-      signal: abort.signal,
+      signal: turnAbort.signal,
     };
 
     try {
-      await this.dispatch(model, messages, callbacks);
+      await this.dispatch(model, messages, callbacks, toolContext);
+      toolDecoder.finish();
       emitThoughts();
       debugLog(
         `chat done: model=${model.id} in ${Date.now() - startedAt}ms ` +
-          `text=${textChars} chars, thoughts=${thoughtsChars} chars, chunks=${chunkCount}`,
+          `text=${textChars} chars, thoughts=${thoughtsChars} chars, chunks=${chunkCount}` +
+          `${toolCallEmitted ? ", tool call emitted" : ""}`,
       );
-      if (textChars === 0 && thoughtsChars === 0) {
+      if (!toolCallEmitted && textChars === 0 && thoughtsChars === 0) {
         // Completing with no parts makes VS Code show a generic empty-response
         // error; surface the likely cause instead (and it is in the log above).
         this.log(
@@ -190,7 +283,7 @@ export class GeminiChatProvider
         );
       }
     } catch (error) {
-      if (abort.signal.aborted) return;
+      if (abort.signal.aborted || toolCallEmitted) return;
       const message = error instanceof Error ? error.message : String(error);
       this.log(`Chat request failed (model=${model.id}): ${message}`);
       throw error instanceof Error ? error : new Error(message);
@@ -227,8 +320,18 @@ export class GeminiChatProvider
       onLog?: (message: string) => void;
       signal: AbortSignal;
     },
+    toolContext?: { instructions: string; reminder: string },
   ): Promise<void> {
-    const chatMessages = toChatMessages(messages);
+    const baseMessages = toChatMessages(messages);
+    const chatMessages: ChatMessageLike[] = toolContext?.instructions
+      ? [
+          { role: "system", text: toolContext.instructions },
+          ...baseMessages,
+          ...(toolContext.reminder
+            ? [{ role: "user" as const, text: toolContext.reminder }]
+            : []),
+        ]
+      : baseMessages;
     const apiModel = findApiModel(model.id);
     if (apiModel) {
       this.lastTransport = "api";
