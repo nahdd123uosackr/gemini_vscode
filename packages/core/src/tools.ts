@@ -628,6 +628,7 @@ export function buildToolProtocolInstructions(
       "- Send at most one block per reply, and put it last: I can only run that one, and anything after it is ignored. You'll want to see its output before the next step.\n" +
       "- Put exact file paths in tool inputs: copy them from the conversation or the workspace root. Don't wrap paths in markdown links, and don't write placeholders like [invalid URL].\n" +
       "- Prefer dedicated read/search/edit tools for files inside my workspace over terminal commands; use workspace-relative paths with them.\n" +
+      "- When I already give the exact file and old/new text for a simple replacement, call the edit tool directly without an extra read/search turn. If you must search, request matching lines with surrounding context in the same call instead of first listing files.\n" +
       "- If a block comes back with an error, read it and try something different rather than the same thing again.\n" +
       (hasEditTools
         ? "- If you need to write a long file, write it in parts: create it with the first part, then add the rest in later replies. A single reply can be cut off if it is very long.\n"

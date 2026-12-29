@@ -1077,6 +1077,8 @@ test("tool protocol mentions shell blocks and long writes, and caps the catalog"
   assert.ok(instructions.includes("write it in parts"));
   assert.ok(instructions.includes("not for reading, searching or editing workspace files"));
   assert.ok(instructions.includes("Prefer dedicated read/search/edit tools"));
+  assert.ok(instructions.includes("call the edit tool directly"));
+  assert.ok(instructions.includes("request matching lines with surrounding context"));
 });
 
 test("flattenTranscript pins the current request and condenses old/duplicate tool results", () => {
