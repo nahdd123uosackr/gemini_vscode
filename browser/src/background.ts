@@ -175,7 +175,7 @@ async function postRelay(
       body: JSON.stringify(body),
     });
   } catch (error) {
-    console.error(`[gemini-web] relay post ${path} failed:`, error);
+    console.warn(`[gemini-web] relay post ${path} failed:`, error);
   }
 }
 
@@ -282,12 +282,16 @@ async function runGenerate(input: {
   }
 }
 
-async function pollOnce(port: number): Promise<RelayPollResponse> {
+/** Returns null when the server is shutting down (HTTP 503): the pending
+ * poll is answered as the extension host disposes, which is routine on
+ * every window reload — retry silently instead of logging an error. */
+async function pollOnce(port: number): Promise<RelayPollResponse | null> {
   const active = [...activeJobs.keys()].join(",");
   const url =
     `http://127.0.0.1:${port}/relay/poll?wait=${POLL_WAIT_S}` +
     (active ? `&active=${encodeURIComponent(active)}` : "");
   const response = await fetch(url, { signal: AbortSignal.timeout(POLL_TIMEOUT_MS) });
+  if (response.status === 503) return null;
   if (!response.ok) {
     throw new Error(`relay poll failed (HTTP ${response.status})`);
   }
@@ -304,6 +308,11 @@ async function pollLoop(): Promise<void> {
         continue;
       }
       const poll = await pollOnce(port);
+      if (poll === null) {
+        port = undefined;
+        await sleep(POLL_RETRY_MS);
+        continue;
+      }
       if (!relayConnected) {
         relayConnected = true;
         await setStatus({ relayConnected: true, lastError: "" });
@@ -329,7 +338,7 @@ async function pollLoop(): Promise<void> {
         relayConnected = false;
         await setStatus({ relayConnected: false });
       }
-      console.error("[gemini-web] relay poll failed, retrying:", error);
+      console.warn("[gemini-web] relay poll failed, retrying:", error);
       await sleep(POLL_RETRY_MS);
     }
   }
