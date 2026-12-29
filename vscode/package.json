@@ -1,7 +1,7 @@
 {
   "name": "gemini-web-vscode",
   "displayName": "Gemini Web for VS Code (unofficial)",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Use your gemini.google.com session (Google AI Free / Pro / Ultra) as chat models in VS Code Copilot Chat. No API key needed. Unofficial; not affiliated with Google.",
   "publisher": "nahdd123uosackr",
   "license": "MIT",
@@ -17,6 +17,9 @@
   "engines": {
     "vscode": "^1.104.0"
   },
+  "enabledApiProposals": [
+    "chatSessionsProvider"
+  ],
   "categories": [
     "AI",
     "Chat"
@@ -54,6 +57,19 @@
     "typescript": "^5.7.0"
   },
   "contributes": {
+    "chatSessions": [
+      {
+        "type": "gemini-web",
+        "name": "gemini-web",
+        "displayName": "Gemini Web",
+        "icon": "$(sparkle)",
+        "welcomeTitle": "Gemini Web Task",
+        "welcomeMessage": "Run tasks as Gemini Web sessions with resumable history",
+        "inputPlaceholder": "Delegate a task to Gemini Web…",
+        "order": 9,
+        "description": "Task sessions backed by gemini.google.com (unofficial client; text-only in this version)"
+      }
+    ],
     "languageModelChatProviders": [
       {
         "vendor": "geminiweb",

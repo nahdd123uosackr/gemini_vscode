@@ -4,6 +4,7 @@ import { openSignInPage, registerCommands } from "./commands.js";
 import { GeminiChatProvider } from "./provider.js";
 import { LocalServer } from "./server.js";
 import { SessionStore } from "./store.js";
+import { GeminiTaskSessions } from "./taskSessions.js";
 
 export function activate(context: vscode.ExtensionContext): void {
   const output = vscode.window.createOutputChannel("Gemini Web");
@@ -18,11 +19,17 @@ export function activate(context: vscode.ExtensionContext): void {
   const provider = new GeminiChatProvider(store, server, log);
 
   const auth = new GeminiAuthProvider(store, () => openSignInPage(commandCtx));
+  const taskSessions = new GeminiTaskSessions(
+    { sessionStore: store, server },
+    context.globalState,
+    log,
+  );
   const disposables: vscode.Disposable[] = [
     output,
     provider,
     store,
     auth,
+    taskSessions,
     { dispose: () => void server.dispose() },
     vscode.lm.registerLanguageModelChatProvider("geminiweb", provider),
     vscode.authentication.registerAuthenticationProvider(
@@ -73,6 +80,10 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
   );
   context.subscriptions.push(...disposables);
+
+  if (taskSessions.register()) {
+    log("Gemini task sessions registered (chatSessionsProvider).");
+  }
 
   // Announce the model list right away so the Copilot Chat picker picks the
   // models up on install, before any sign-in/sync has happened.

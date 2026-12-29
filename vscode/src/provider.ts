@@ -258,8 +258,15 @@ export class GeminiChatProvider
       signal: turnAbort.signal,
     };
 
+    let outcome: TurnOutcome | undefined;
     try {
-      await this.dispatch(model, messages, callbacks, toolContext);
+      outcome = await runGeminiTurn(
+        { store: this.store, server: this.server },
+        model.id,
+        toChatMessages(messages),
+        callbacks,
+        toolContext,
+      );
       toolDecoder.finish();
       emitThoughts();
       debugLog(
@@ -272,7 +279,7 @@ export class GeminiChatProvider
         // error; surface the likely cause instead (and it is in the log above).
         this.log(
           `Chat request for ${model.id} returned an empty response ` +
-            `(transport=${this.lastTransport}, prompt=${this.lastPromptChars} chars). ` +
+            `(transport=${outcome?.transport ?? "-"}, prompt=${outcome?.promptChars ?? 0} chars). ` +
             "Likely free-tier quota for this model or a prompt over the context window.",
         );
         throw new Error(
@@ -307,96 +314,111 @@ export class GeminiChatProvider
   dispose(): void {
     this.emitter.dispose();
   }
+}
 
-  private lastTransport = "-";
-  private lastPromptChars = 0;
+export interface TurnOutcome {
+  transport: "api" | "relay" | "direct";
+  promptChars: number;
+  cid?: string;
+  rid?: string;
+}
 
-  private async dispatch(
-    model: vscode.LanguageModelChatInformation,
-    messages: readonly vscode.LanguageModelChatRequestMessage[],
-    callbacks: {
-      onText: (delta: string) => void;
-      onThoughts: (delta: string) => void;
-      onLog?: (message: string) => void;
-      signal: AbortSignal;
-    },
-    toolContext?: { instructions: string; reminder: string },
-  ): Promise<void> {
-    const baseMessages = toChatMessages(messages);
-    const chatMessages: ChatMessageLike[] = toolContext?.instructions
-      ? [
-          { role: "system", text: toolContext.instructions },
-          ...baseMessages,
-          ...(toolContext.reminder
-            ? [{ role: "user" as const, text: toolContext.reminder }]
-            : []),
-        ]
-      : baseMessages;
-    const apiModel = findApiModel(model.id);
-    if (apiModel) {
-      this.lastTransport = "api";
-      this.lastPromptChars = chatMessages.reduce((sum, m) => sum + m.text.length, 0);
-      callbacks.onLog?.(
-        `dispatch: transport=api model=${apiModel.id} messageChars=${this.lastPromptChars}`,
-      );
-      const apiKey = await this.store.getApiKey();
-      if (!apiKey) {
-        throw new Error("No Gemini API key stored. Run “Gemini Web: Set Gemini API Key”.");
-      }
-      await streamGeminiApi({ apiKey, model: apiModel, messages: chatMessages, callbacks });
-      return;
-    }
+export interface TurnCallbacks {
+  onText: (delta: string) => void;
+  onThoughts: (delta: string) => void;
+  onLog?: (message: string) => void;
+  signal: AbortSignal;
+}
 
-    const webModel = findWebModel(model.id);
-    if (!webModel) {
-      throw new Error(`Unknown Gemini Web model: ${model.id}`);
-    }
-    const maxChars = vscode.workspace
-      .getConfiguration("geminiWeb")
-      .get<number>("maxTranscriptChars", 120_000);
-    const prompt = flattenTranscript(chatMessages, maxChars);
-    this.lastPromptChars = prompt.length;
-    const hl = getHl();
-    const transport = getTransport();
-    this.lastTransport =
-      transport === "relay" || (transport === "auto" && this.server.relayConnected)
-        ? "relay"
-        : "direct";
+/**
+ * One Gemini turn (API-key, relay, or direct web) shared by the chat-model
+ * provider and the task-session provider. Returns transport diagnostics and,
+ * for the direct path, the web conversation ids for continuation.
+ */
+export async function runGeminiTurn(
+  deps: { store: SessionStore; server: LocalServer },
+  modelId: string,
+  baseMessages: readonly ChatMessageLike[],
+  callbacks: TurnCallbacks,
+  toolContext?: { instructions: string; reminder: string },
+): Promise<TurnOutcome> {
+  const chatMessages: ChatMessageLike[] = toolContext?.instructions
+    ? [
+        { role: "system", text: toolContext.instructions },
+        ...baseMessages,
+        ...(toolContext.reminder
+          ? [{ role: "user" as const, text: toolContext.reminder }]
+          : []),
+      ]
+    : [...baseMessages];
+  const apiModel = findApiModel(modelId);
+  if (apiModel) {
+    const promptChars = chatMessages.reduce((sum, m) => sum + m.text.length, 0);
     callbacks.onLog?.(
-      `dispatch: transport=${this.lastTransport} model=${webModel.id} prompt=${prompt.length} chars`,
+      `dispatch: transport=api model=${apiModel.id} messageChars=${promptChars}`,
     );
-
-    if (transport === "relay" || (transport === "auto" && this.server.relayConnected)) {
-      for await (const chunk of await this.server.runRelayJob({
-        prompt,
-        model: webModel,
-        hl,
-        signal: callbacks.signal,
-      })) {
-        if (chunk.thoughts) callbacks.onThoughts(chunk.thoughts);
-        if (chunk.text) callbacks.onText(chunk.text);
-      }
-      return;
+    const apiKey = await deps.store.getApiKey();
+    if (!apiKey) {
+      throw new Error("No Gemini API key stored. Run “Gemini Web: Set Gemini API Key”.");
     }
-
-    const cookies = await this.store.getCookies();
-    if (!cookies) {
-      throw new Error(
-        "No Gemini web session. Run “Gemini Web: Sign in with Browser” and sync from the Chrome extension, or paste session cookies.",
-      );
-    }
-    const freshTokens =
-      (await this.store.tokensAgeMs()) < FRESH_TOKEN_MS
-        ? await this.store.getTokens()
-        : undefined;
-    const result = await streamGeminiWeb({
-      cookies,
-      tokens: freshTokens?.at ? freshTokens : undefined,
-      model: webModel,
-      prompt,
-      hl,
-      callbacks,
-    });
-    await this.store.setTokens(result.tokens);
+    await streamGeminiApi({ apiKey, model: apiModel, messages: chatMessages, callbacks });
+    return { transport: "api", promptChars };
   }
+
+  const webModel = findWebModel(modelId);
+  if (!webModel) {
+    throw new Error(`Unknown Gemini Web model: ${modelId}`);
+  }
+  const maxChars = vscode.workspace
+    .getConfiguration("geminiWeb")
+    .get<number>("maxTranscriptChars", 120_000);
+  const prompt = flattenTranscript(chatMessages, maxChars);
+  const hl = getHl();
+  const transport = getTransport();
+  const usedTransport =
+    transport === "relay" || (transport === "auto" && deps.server.relayConnected)
+      ? "relay"
+      : "direct";
+  callbacks.onLog?.(
+    `dispatch: transport=${usedTransport} model=${webModel.id} prompt=${prompt.length} chars`,
+  );
+
+  if (usedTransport === "relay") {
+    for await (const chunk of await deps.server.runRelayJob({
+      prompt,
+      model: webModel,
+      hl,
+      signal: callbacks.signal,
+    })) {
+      if (chunk.thoughts) callbacks.onThoughts(chunk.thoughts);
+      if (chunk.text) callbacks.onText(chunk.text);
+    }
+    return { transport: "relay", promptChars: prompt.length };
+  }
+
+  const cookies = await deps.store.getCookies();
+  if (!cookies) {
+    throw new Error(
+      "No Gemini web session. Run “Gemini Web: Sign in with Browser” and sync from the Chrome extension, or paste session cookies.",
+    );
+  }
+  const freshTokens =
+    (await deps.store.tokensAgeMs()) < FRESH_TOKEN_MS
+      ? await deps.store.getTokens()
+      : undefined;
+  const result = await streamGeminiWeb({
+    cookies,
+    tokens: freshTokens?.at ? freshTokens : undefined,
+    model: webModel,
+    prompt,
+    hl,
+    callbacks,
+  });
+  await deps.store.setTokens(result.tokens);
+  return {
+    transport: "direct",
+    promptChars: prompt.length,
+    cid: result.cid || undefined,
+    rid: result.rid || undefined,
+  };
 }
