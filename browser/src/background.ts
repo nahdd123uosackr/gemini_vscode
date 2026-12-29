@@ -5,14 +5,16 @@ import {
   extractInitTokens,
   FrameParser,
   GeminiWebError,
-  INIT_URL,
+  geminiInitUrl,
   isGeminiServerHealth,
   locateGeminiServer,
   messageForErrorCode,
+  parseGoogleAccounts,
   pickSessionCookies,
   randomUuid,
   SERVER_PORTS,
   SESSION_COOKIE_NAMES,
+  type GoogleAccount,
   type InitTokens,
   type RelayChunkBody,
   type RelayDoneBody,
@@ -30,6 +32,12 @@ interface Status {
 
 const TOKEN_CACHE_MS = 4 * 60 * 1000;
 const ALARM_NAME = "gemini-web-keepalive";
+const SELECTED_ACCOUNT_KEY = "gw_authuser";
+const ACCOUNT_FETCH_TAB_URL = "https://gemini.google.com/robots.txt";
+const ACCOUNT_FETCH_TIMEOUT_MS = 12_000;
+const ACCOUNT_CHOOSER_URL =
+  "https://accounts.google.com/AccountChooser?service=wise&continue=" +
+  encodeURIComponent("https://gemini.google.com/app");
 const HEALTH_TIMEOUT_MS = 900;
 const POLL_WAIT_S = 20;
 const POLL_TIMEOUT_MS = 26_000;
@@ -41,6 +49,12 @@ const activeJobs = new Map<string, AbortController>();
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function getSelectedAuthuser(): Promise<number> {
+  const stored = await chrome.storage.local.get([SELECTED_ACCOUNT_KEY]);
+  const value = stored[SELECTED_ACCOUNT_KEY];
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : 0;
 }
 
 async function setStatus(partial: Partial<Status>): Promise<void> {
@@ -138,23 +152,131 @@ async function syncCookies(): Promise<{ ok: boolean; error?: string }> {
 }
 
 async function ensureTokens(force = false): Promise<InitTokens> {
+  const authuser = await getSelectedAuthuser();
   if (!force) {
     const stored = await chrome.storage.local.get(["gw_tokens", "gw_tokensAt"]);
     const at = typeof stored.gw_tokensAt === "number" ? stored.gw_tokensAt : 0;
     const tokens = stored.gw_tokens as InitTokens | undefined;
-    if (tokens?.at && Date.now() - at < TOKEN_CACHE_MS) return tokens;
+    if (tokens?.at && tokens.authuser === authuser && Date.now() - at < TOKEN_CACHE_MS) {
+      return tokens;
+    }
   }
-  const response = await fetch(INIT_URL, { credentials: "include" });
+  const response = await fetch(geminiInitUrl(authuser), { credentials: "include" });
   if (!response.ok) {
     throw new Error(`Failed to load gemini.google.com (HTTP ${response.status}).`);
   }
-  const tokens = extractInitTokens(await response.text());
+  if (new URL(response.url).hostname !== "gemini.google.com") {
+    throw new Error(`Google account #${authuser} is not signed in in this browser profile.`);
+  }
+  const tokens: InitTokens = { ...extractInitTokens(await response.text()), authuser };
   if (!tokens.at) {
     throw new Error("No SNlM0e token: sign in at gemini.google.com and try again.");
   }
   await chrome.storage.local.set({ gw_tokens: tokens, gw_tokensAt: Date.now() });
   void postSync({ tokens, source: "chrome-extension-init" });
   return tokens;
+}
+
+function waitForTabComplete(tabId: number, timeoutMs: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      chrome.tabs.onUpdated.removeListener(listener);
+      reject(new Error("Gemini tab load timed out."));
+    }, timeoutMs);
+    const listener = (id: number, info: { status?: string }) => {
+      if (id === tabId && info.status === "complete") {
+        clearTimeout(timer);
+        chrome.tabs.onUpdated.removeListener(listener);
+        resolve();
+      }
+    };
+    chrome.tabs.onUpdated.addListener(listener);
+    void chrome.tabs.get(tabId).then(
+      (tab) => {
+        if (tab.status === "complete") {
+          clearTimeout(timer);
+          chrome.tabs.onUpdated.removeListener(listener);
+          resolve();
+        }
+      },
+      () => {
+        clearTimeout(timer);
+        chrome.tabs.onUpdated.removeListener(listener);
+        reject(new Error("Gemini tab was closed."));
+      },
+    );
+  });
+}
+
+async function fetchAccountsFromTab(tabId: number): Promise<GoogleAccount[]> {
+  const reply = (await chrome.tabs.sendMessage(tabId, { type: "fetchGoogleAccounts" })) as
+    | { ok: boolean; html?: string; error?: string }
+    | undefined;
+  if (!reply?.ok || !reply.html) {
+    throw new Error(reply?.error ?? "Content script did not respond.");
+  }
+  return parseGoogleAccounts(reply.html);
+}
+
+async function listGoogleAccounts(): Promise<GoogleAccount[]> {
+  // Prefer an already-open Gemini tab whose content script can query Google
+  // with the page's own origin/cookies.
+  const openTabs = await chrome.tabs.query({ url: "https://gemini.google.com/*" }).catch(() => []);
+  for (const tab of openTabs) {
+    if (tab.id === undefined) continue;
+    try {
+      return await fetchAccountsFromTab(tab.id);
+    } catch {
+      // Old tabs opened before the extension reload may not have the content
+      // script yet; fall through to a fresh background tab.
+    }
+  }
+  const tab = await chrome.tabs.create({ url: ACCOUNT_FETCH_TAB_URL, active: false });
+  const tabId = tab.id;
+  if (tabId === undefined) throw new Error("Could not open a temporary Gemini tab.");
+  try {
+    await waitForTabComplete(tabId, ACCOUNT_FETCH_TIMEOUT_MS);
+    const deadline = Date.now() + ACCOUNT_FETCH_TIMEOUT_MS;
+    let lastError = "Content script did not respond.";
+    while (Date.now() < deadline) {
+      try {
+        return await fetchAccountsFromTab(tabId);
+      } catch (error) {
+        lastError = error instanceof Error ? error.message : String(error);
+        await sleep(200);
+      }
+    }
+    throw new Error(lastError);
+  } finally {
+    void chrome.tabs.remove(tabId).catch(() => {
+      // The user may already have closed the temporary tab.
+    });
+  }
+}
+
+async function switchGoogleAccount(index: number): Promise<{ ok: boolean; error?: string; email?: string }> {
+  await chrome.storage.local.set({ [SELECTED_ACCOUNT_KEY]: index });
+  await chrome.storage.local.remove(["gw_tokens", "gw_tokensAt"]);
+  const cookies = await collectCookies();
+  if (!cookies["__Secure-1PSID"]) {
+    await setStatus({
+      lastError:
+        "Not signed in: no __Secure-1PSID cookie readable for google.com. Sign in at gemini.google.com in this browser profile, then try again.",
+    });
+    return { ok: false, error: "not-signed-in" };
+  }
+  // Best-effort sync of cookies; switching still works while VS Code is closed
+  // and the tokens are re-synced by ensureTokens / the next heartbeat.
+  await postSync({ cookies, source: "chrome-extension" });
+  try {
+    const tokens = await ensureTokens(true);
+    ensurePolling();
+    return { ok: true, email: tokens.email ?? "" };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    await setStatus({ lastError: `Account switch failed: ${message}` });
+    return { ok: false, error: message };
+  }
 }
 
 /**
@@ -390,12 +512,46 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   void (async () => {
     if (message?.type === "initTokens" && message.tokens?.at) {
+      const selected = await getSelectedAuthuser();
+      const incoming = message.tokens as InitTokens;
+      const account = typeof incoming.authuser === "number" ? incoming.authuser : selected;
+      if (account !== selected) {
+        // A Gemini tab for another Google account must not overwrite the
+        // tokens of the account selected in the extension popup.
+        sendResponse({ ok: false, ignored: true });
+        return;
+      }
+      const tokens: InitTokens = { ...incoming, authuser: selected };
       await chrome.storage.local.set({
-        gw_tokens: message.tokens as InitTokens,
+        gw_tokens: tokens,
         gw_tokensAt: Date.now(),
       });
-      await postSync({ tokens: message.tokens as InitTokens, source: "chrome-extension-content" });
+      await postSync({ tokens, source: "chrome-extension-content" });
       await syncCookies();
+      sendResponse({ ok: true });
+      return;
+    }
+    if (message?.type === "listAccounts") {
+      const selected = await getSelectedAuthuser();
+      try {
+        const accounts = await listGoogleAccounts();
+        sendResponse({ ok: true, accounts, selected });
+      } catch (error) {
+        sendResponse({
+          ok: false,
+          accounts: [],
+          selected,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      return;
+    }
+    if (message?.type === "switchAccount" && Number.isInteger(message.index)) {
+      sendResponse(await switchGoogleAccount(message.index as number));
+      return;
+    }
+    if (message?.type === "openAccountChooser") {
+      await chrome.tabs.create({ url: ACCOUNT_CHOOSER_URL });
       sendResponse({ ok: true });
       return;
     }
@@ -418,7 +574,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       return;
     }
     if (message?.type === "openGemini") {
-      await chrome.tabs.create({ url: INIT_URL });
+      await chrome.tabs.create({ url: geminiInitUrl(await getSelectedAuthuser()) });
       sendResponse({ ok: true });
       return;
     }
@@ -427,14 +583,18 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         "gw_serverPort",
         "gw_lastSyncAt",
         "gw_lastError",
+        "gw_tokens",
       ]);
       const cookies = await collectCookies();
+      const tokens = stored.gw_tokens as InitTokens | undefined;
       sendResponse({
         port: stored.gw_serverPort ?? 0,
         relayConnected,
         hasGoogleSession: Boolean(cookies["__Secure-1PSID"]),
         lastSyncAt: stored.gw_lastSyncAt ?? 0,
         lastError: stored.gw_lastError ?? "",
+        accountIndex: await getSelectedAuthuser(),
+        accountEmail: tokens?.email ?? "",
       });
     }
   })();

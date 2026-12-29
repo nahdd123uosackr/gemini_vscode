@@ -6,7 +6,7 @@
 
 body {
   margin: 0;
-  width: 300px;
+  width: 320px;
 }
 
 main {
@@ -70,6 +70,112 @@ button.primary:hover {
 #status[data-ok="true"] {
   background: #ceead633;
   border-color: #18803833;
+}
+
+.accounts-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.section-title {
+  font-weight: 700;
+}
+
+.account-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+button.account {
+  flex: initial;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  text-align: left;
+  background: #f1f3f4;
+  color: #202124;
+  border: 1px solid transparent;
+  font-weight: 500;
+}
+
+button.account:hover {
+  background: #e8eaed;
+}
+
+button.account.selected {
+  background: #e8f0fe;
+  border-color: #1a73e8;
+  color: #174ea6;
+}
+
+button.account:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.account-check {
+  flex: 0 0 16px;
+  text-align: center;
+  font-weight: 700;
+  color: #1a73e8;
+}
+
+.account-texts {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.account-name {
+  font-weight: 600;
+}
+
+.account-email {
+  font-size: 12px;
+  color: #5f6368;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.accounts-error {
+  color: #d93025;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+@media (prefers-color-scheme: dark) {
+  button.account {
+    background: #35363a;
+    color: #e8eaed;
+  }
+
+  button.account:hover {
+    background: #3c4043;
+  }
+
+  button.account.selected {
+    background: #1f3450;
+    border-color: #8ab4f8;
+    color: #d2e3fc;
+  }
+
+  .account-email {
+    color: #bdc1c6;
+  }
+
+  .account-check {
+    color: #8ab4f8;
+  }
+
+  .accounts-error {
+    color: #f28b82;
+  }
 }
 
 .hint {

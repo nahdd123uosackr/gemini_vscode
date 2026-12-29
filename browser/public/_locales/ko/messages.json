@@ -62,5 +62,33 @@
   "statusNotSynced": {
     "message": "아직 세션 동기화 안 됨",
     "description": "최근 동기화 상태"
+  },
+  "popupAccountTitle": {
+    "message": "Google 계정",
+    "description": "계정 섹션 제목"
+  },
+  "popupAddAccount": {
+    "message": "다른 계정 추가…",
+    "description": "Google 계정 선택 창 열기 버튼"
+  },
+  "popupAccountsLoading": {
+    "message": "Google 계정 목록 불러오는 중…",
+    "description": "계정 목록 로딩 상태"
+  },
+  "popupAccountsEmpty": {
+    "message": "로그인된 Google 계정이 없습니다.",
+    "description": "계정 목록 비어 있음"
+  },
+  "popupAccountsFailed": {
+    "message": "Google 계정 목록을 불러오지 못했습니다:",
+    "description": "계정 목록 오류 접두사"
+  },
+  "popupSwitching": {
+    "message": "계정 전환 중…",
+    "description": "계정 전환 대기 메시지"
+  },
+  "statusAccount": {
+    "message": "계정:",
+    "description": "활성 계정 상태 접두사"
   }
 }

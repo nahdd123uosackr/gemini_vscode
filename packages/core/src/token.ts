@@ -11,19 +11,25 @@ export interface InitTokens {
   fsid?: string;
   /** TuX5cc account language (e.g. "en", "ko"). */
   hl?: string;
+  /** Signed-in Google account index for /u/<authuser>/ URLs (0 = default). */
+  authuser?: number;
+  /** Signed-in Google account email (WIZ_global_data oPEP7c). */
+  email?: string;
 }
 
-const FIELD_PATTERNS: Record<keyof Required<InitTokens>, RegExp> = {
+const STRING_FIELDS = ["at", "bl", "fsid", "hl", "email"] as const;
+const FIELD_PATTERNS: Record<(typeof STRING_FIELDS)[number], RegExp> = {
   at: /"SNlM0e":\s*"(.*?)"/,
   bl: /"cfb2h":\s*"(.*?)"/,
   fsid: /"FdrFJe":\s*"(.*?)"/,
   hl: /"TuX5cc":\s*"(.*?)"/,
+  email: /"oPEP7c":\s*"([^"]*)"/,
 };
 
 export function extractInitTokens(html: string): InitTokens {
   const tokens: InitTokens = {};
-  for (const key of Object.keys(FIELD_PATTERNS) as (keyof InitTokens)[]) {
-    const match = FIELD_PATTERNS[key as keyof Required<InitTokens>].exec(html);
+  for (const key of STRING_FIELDS) {
+    const match = FIELD_PATTERNS[key].exec(html);
     if (match?.[1]) tokens[key] = match[1];
   }
   return tokens;

@@ -62,5 +62,33 @@
   "statusNotSynced": {
     "message": "Session not synced yet",
     "description": "Last sync status"
+  },
+  "popupAccountTitle": {
+    "message": "Google account",
+    "description": "Account section title"
+  },
+  "popupAddAccount": {
+    "message": "Add another account…",
+    "description": "Open Google account chooser button"
+  },
+  "popupAccountsLoading": {
+    "message": "Loading Google accounts…",
+    "description": "Account list loading state"
+  },
+  "popupAccountsEmpty": {
+    "message": "No signed-in Google accounts found.",
+    "description": "Empty account list message"
+  },
+  "popupAccountsFailed": {
+    "message": "Could not list Google accounts:",
+    "description": "Account list error prefix"
+  },
+  "popupSwitching": {
+    "message": "Switching account…",
+    "description": "Account switch pending message"
+  },
+  "statusAccount": {
+    "message": "Account:",
+    "description": "Active account status prefix"
   }
 }

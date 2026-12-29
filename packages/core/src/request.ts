@@ -7,9 +7,28 @@ import {
 } from "./models.js";
 import type { InitTokens } from "./token.js";
 
-export const GENERATE_URL =
-  "https://gemini.google.com/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate";
-export const INIT_URL = "https://gemini.google.com/app";
+export const GEMINI_ORIGIN = "https://gemini.google.com";
+const GENERATE_PATH = "/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate";
+export const GENERATE_URL = `${GEMINI_ORIGIN}${GENERATE_PATH}`;
+export const INIT_URL = `${GEMINI_ORIGIN}/app`;
+
+export function normalizeAuthuser(authuser: number | undefined): number {
+  return typeof authuser === "number" && Number.isInteger(authuser) && authuser > 0
+    ? authuser
+    : 0;
+}
+
+/** Gemini base URL for a Google multi-login account index (0 = default). */
+export function geminiBaseUrl(authuser: number | undefined): string {
+  const n = normalizeAuthuser(authuser);
+  return n > 0 ? `${GEMINI_ORIGIN}/u/${n}` : GEMINI_ORIGIN;
+}
+
+/** Initial HTML page URL that embeds the account's SNlM0e/bl/f.sid tokens. */
+export function geminiInitUrl(authuser: number | undefined): string {
+  const base = geminiBaseUrl(authuser);
+  return base === GEMINI_ORIGIN ? INIT_URL : `${base}/app`;
+}
 export const DEFAULT_METADATA: unknown[] = [
   "",
   "",
@@ -107,12 +126,13 @@ export function buildGenerateRequest(input: GenerateRequestInput): GenerateReque
     "f.req": JSON.stringify([null, JSON.stringify(inner)]),
   });
 
+  const base = geminiBaseUrl(tokens.authuser);
   return {
-    url: `${GENERATE_URL}?${params.toString()}`,
+    url: `${base}${GENERATE_PATH}?${params.toString()}`,
     headers: {
       "Content-Type": "application/x-www-form-urlencoded;charset=utf-8",
-      Origin: "https://gemini.google.com",
-      Referer: "https://gemini.google.com/app",
+      Origin: GEMINI_ORIGIN,
+      Referer: `${base}/app`,
       "X-Same-Domain": "1",
       [MODEL_HEADER_KEY]: buildModelHeader(model, uuid),
       "x-goog-ext-73010989-jspb": "[0]",

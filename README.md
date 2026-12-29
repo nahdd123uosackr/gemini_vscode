@@ -54,6 +54,9 @@ bash scripts/package.sh   # releases/gemini-web-vscode.vsix + releases/gemini-we
    (팝업의 **VS Code에 동기화** 클릭, 또는 명령 **Gemini Web: Sign in with Browser**로도 가능)
 3. Copilot Chat을 열고 모델 피커에서 Gemini 모델을 선택해 대화합니다.
 4. 연결 확인: **Gemini Web: Test Connection**
+5. Chrome 확장 팝업의 **Google 계정** 목록에서 브라우저에 로그인된 다른 Google 계정을
+   선택하면 해당 계정 기준으로 토큰을 다시 받아 VS Code에 동기화합니다. **다른 계정 추가…**로
+   Google 계정 선택 창을 열어 계정을 추가할 수도 있습니다.
 
 Chrome 확장이 없으면 **Gemini Web: Paste Session Cookies**로 `__Secure-1PSID` 값을 직접
 붙여넣어도 됩니다 (DevTools → Application → Cookies).
@@ -126,5 +129,7 @@ Unofficial VS Code extension that brings your gemini.google.com session (Free / 
 Ultra) into Copilot Chat as language models, plus a Chrome MV3 companion that syncs the
 session cookies over a loopback server it discovers automatically (no pairing secret,
 health-checked ports and an extension-Origin allowlist, like the M365 companion) and can relay requests through
-Chrome. An optional AI Studio API-key mode uses the official Gemini API. Not affiliated with
+Chrome. The browser extension popup can list and switch between multiple signed-in Google
+accounts (tokens are re-fetched for the selected account's `/u/<index>/` session and synced to
+VS Code). An optional AI Studio API-key mode uses the official Gemini API. Not affiliated with
 Google; use at your own risk and responsibility under Google's terms.

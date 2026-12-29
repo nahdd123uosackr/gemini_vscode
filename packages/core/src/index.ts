@@ -1,3 +1,4 @@
+export * from "./accounts.js";
 export * from "./client.js";
 export * from "./models.js";
 export * from "./parse.js";

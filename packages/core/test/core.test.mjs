@@ -12,11 +12,13 @@ import {
   findApiModel,
   findWebModel,
   flattenTranscript,
+  geminiInitUrl,
   FrameParser,
   isGeminiServerHealth,
   locateGeminiServer,
   parseApiSseLine,
   parseCookieInput,
+  parseGoogleAccounts,
   pickSessionCookies,
   parseResponseText,
   buildToolCatalog,
@@ -53,6 +55,92 @@ test("extractInitTokens reads WIZ_global_data fields", () => {
     fsid: "fsid-9",
     hl: "ko",
   });
+});
+
+test("extractInitTokens reads the signed-in account email", () => {
+  const html = `<script>{"SNlM0e":"at-token","oPEP7c":"nahdd1234@gmail.com"}</script>`;
+  assert.deepEqual(extractInitTokens(html), {
+    at: "at-token",
+    email: "nahdd1234@gmail.com",
+  });
+});
+
+test("Gemini URLs switch Google account via the /u/<index>/ path", () => {
+  assert.equal(geminiInitUrl(0), "https://gemini.google.com/app");
+  assert.equal(geminiInitUrl(undefined), "https://gemini.google.com/app");
+  assert.equal(geminiInitUrl(1), "https://gemini.google.com/u/1/app");
+  assert.equal(geminiInitUrl(4), "https://gemini.google.com/u/4/app");
+
+  const req = buildGenerateRequest({
+    prompt: "hi",
+    model: findWebModel("gemini-3-pro"),
+    tokens: { at: "AT", bl: "BL", hl: "en", authuser: 1 },
+    sessionId: "s",
+    uuid: "00000000-0000-4000-8000-000000000000",
+    reqId: 1,
+  });
+  assert.ok(
+    req.url.startsWith(
+      "https://gemini.google.com/u/1/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate?",
+    ),
+    req.url,
+  );
+  assert.equal(req.headers.Referer, "https://gemini.google.com/u/1/app");
+  assert.equal(req.headers.Origin, "https://gemini.google.com");
+});
+
+test("parseGoogleAccounts decodes ListAccounts postMessage payloads", () => {
+  const payload = JSON.stringify([
+    "gaia.l.a.r",
+    [
+      [
+        "gaia.l.a",
+        1,
+        "고해성사",
+        "nahdd123@gmail.com",
+        "https://lh3.googleusercontent.com/photo-a.jpg",
+        1,
+        1,
+        0,
+        null,
+        1,
+        "id-a",
+      ],
+      [
+        "gaia.l.a",
+        1,
+        "나형동",
+        "nahdd1234@gmail.com",
+        "https://lh3.googleusercontent.com/photo-b.jpg",
+        0,
+        0,
+        1,
+        null,
+        1,
+        "id-b",
+      ],
+    ],
+  ]);
+  const escaped = payload.replace(/[\[\]"'\\/]/g, (char) => {
+    return `\\x${char.charCodeAt(0).toString(16).padStart(2, "0")}`;
+  });
+  const html = `<html><body><script>window.parent.postMessage('${escaped}', 'https:\/\/gemini.google.com');</script></body></html>`;
+  assert.deepEqual(parseGoogleAccounts(html), [
+    {
+      index: 0,
+      email: "nahdd123@gmail.com",
+      name: "고해성사",
+      photo: "https://lh3.googleusercontent.com/photo-a.jpg",
+    },
+    {
+      index: 1,
+      email: "nahdd1234@gmail.com",
+      name: "나형동",
+      photo: "https://lh3.googleusercontent.com/photo-b.jpg",
+    },
+  ]);
+  assert.deepEqual(parseGoogleAccounts("<html>no payload</html>"), []);
+  assert.deepEqual(parseGoogleAccounts("postMessage('not json', '*')"), []);
 });
 
 test("cookie helpers keep only the 1PSID pair", () => {
