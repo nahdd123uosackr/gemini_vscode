@@ -73,6 +73,10 @@ export function activate(context: vscode.ExtensionContext): void {
   );
   context.subscriptions.push(...disposables);
 
+  // Announce the model list right away so the Copilot Chat picker picks the
+  // models up on install, before any sign-in/sync has happened.
+  queueMicrotask(() => provider.refresh());
+
   const preferredPort = vscode.workspace
     .getConfiguration("geminiWeb")
     .get<number>("port", 47831);
@@ -80,6 +84,7 @@ export function activate(context: vscode.ExtensionContext): void {
     .start(preferredPort)
     .then((port) => {
       log(`Local server listening on 127.0.0.1:${port}.`);
+      provider.refresh();
       updateStatusBar();
     })
     .catch((error: unknown) => {

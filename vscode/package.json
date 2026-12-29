@@ -1,7 +1,7 @@
 {
   "name": "gemini-web-vscode",
   "displayName": "Gemini Web for VS Code (unofficial)",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Use your gemini.google.com session (Google AI Free / Pro / Ultra) as chat models in VS Code Copilot Chat. No API key needed. Unofficial; not affiliated with Google.",
   "publisher": "nahdd123uosackr",
   "license": "MIT",
@@ -98,6 +98,34 @@
       {
         "command": "geminiWeb.openWeb",
         "title": "Gemini Web: Open gemini.google.com"
+      }
+    ],
+    "walkthroughs": [
+      {
+        "id": "geminiWeb.gettingStarted",
+        "title": "Gemini Web: Get Started",
+        "description": "Use your gemini.google.com session as Copilot Chat models. The models below are already registered in the chat model picker.",
+        "icon": "$(sparkle)",
+        "steps": [
+          {
+            "id": "signIn",
+            "title": "Sign in with the browser companion (automatic)",
+            "description": "Install the Gemini Web Chrome companion extension, then sign in at gemini.google.com. The session syncs to VS Code automatically - no pairing token to copy.",
+            "basedOnCommand": "geminiWeb.signInBrowser"
+          },
+          {
+            "id": "testConnection",
+            "title": "Verify the connection",
+            "description": "Runs a quick check of the local server, browser relay and web session.",
+            "basedOnCommand": "geminiWeb.testConnection"
+          },
+          {
+            "id": "openChat",
+            "title": "Open Copilot Chat and select a Gemini model",
+            "description": "Open Chat, pick a Gemini model from the model picker next to the chat input, and start chatting.",
+            "basedOnCommand": "workbench.action.chat.open"
+          }
+        ]
       }
     ],
     "configuration": {

@@ -164,6 +164,40 @@ export const API_MODELS: ApiModelDef[] = [
   },
 ];
 
+/**
+ * Picker text for a web model given sign-in state. Models are registered
+ * immediately on install (before any session exists), so the picker shows
+ * them with a sign-in hint instead of hiding them until sync completes.
+ */
+export function describeWebModel(
+  model: WebModelDef,
+  signedIn: boolean,
+): { detail: string; tooltip: string } {
+  return signedIn
+    ? {
+        detail: model.detail,
+        tooltip: "Via gemini.google.com session (unofficial)",
+      }
+    : {
+        detail: `${model.detail} Sign in with the browser extension to enable.`,
+        tooltip:
+          "Not signed in yet. Run “Gemini Web: Sign in with Browser” and install the Chrome companion extension.",
+      };
+}
+
+/** Picker text for an API-key model given whether a key is stored. */
+export function describeApiModel(
+  model: ApiModelDef,
+  hasKey: boolean,
+): { detail: string; tooltip: string } {
+  return hasKey
+    ? { detail: model.detail, tooltip: "Official Gemini API" }
+    : {
+        detail: `${model.detail} Set a Gemini API key to enable.`,
+        tooltip: "Run “Gemini Web: Set Gemini API Key” to enable this model.",
+      };
+}
+
 export function findWebModel(id: string): WebModelDef | undefined {
   return WEB_MODELS.find((m) => m.id === id);
 }

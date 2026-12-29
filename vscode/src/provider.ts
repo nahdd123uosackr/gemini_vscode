@@ -1,6 +1,8 @@
 import * as vscode from "vscode";
 import {
   API_MODELS,
+  describeApiModel,
+  describeWebModel,
   findApiModel,
   findWebModel,
   flattenTranscript,
@@ -76,36 +78,39 @@ export class GeminiChatProvider
     _options: vscode.PrepareLanguageModelChatModelOptions,
     _token: vscode.CancellationToken,
   ): Promise<vscode.LanguageModelChatInformation[]> {
+    // Every model is registered from install time, signed in or not, so the
+    // Copilot Chat picker shows them immediately; sign-in state only changes
+    // the detail/tooltip text (and whether a request can actually run).
+    const signedIn = await this.store.hasWebSession();
+    const hasApiKey = Boolean(await this.store.getApiKey());
     const models: vscode.LanguageModelChatInformation[] = [];
-    if (await this.store.hasWebSession()) {
-      for (const model of WEB_MODELS) {
-        models.push({
-          id: model.id,
-          name: model.name,
-          family: model.family,
-          version: "web",
-          detail: model.detail,
-          tooltip: "Via gemini.google.com session (unofficial)",
-          maxInputTokens: model.maxInputTokens,
-          maxOutputTokens: MAX_OUTPUT_TOKENS,
-          capabilities: { imageInput: false, toolCalling: false },
-        });
-      }
+    for (const model of WEB_MODELS) {
+      const text = describeWebModel(model, signedIn);
+      models.push({
+        id: model.id,
+        name: model.name,
+        family: model.family,
+        version: "web",
+        detail: text.detail,
+        tooltip: text.tooltip,
+        maxInputTokens: model.maxInputTokens,
+        maxOutputTokens: MAX_OUTPUT_TOKENS,
+        capabilities: { imageInput: false, toolCalling: false },
+      });
     }
-    if (await this.store.getApiKey()) {
-      for (const model of API_MODELS) {
-        models.push({
-          id: model.id,
-          name: model.name,
-          family: model.family,
-          version: "api",
-          detail: model.detail,
-          tooltip: "Official Gemini API",
-          maxInputTokens: model.maxInputTokens,
-          maxOutputTokens: MAX_OUTPUT_TOKENS,
-          capabilities: { imageInput: false, toolCalling: false },
-        });
-      }
+    for (const model of API_MODELS) {
+      const text = describeApiModel(model, hasApiKey);
+      models.push({
+        id: model.id,
+        name: model.name,
+        family: model.family,
+        version: "api",
+        detail: text.detail,
+        tooltip: text.tooltip,
+        maxInputTokens: model.maxInputTokens,
+        maxOutputTokens: MAX_OUTPUT_TOKENS,
+        capabilities: { imageInput: false, toolCalling: false },
+      });
     }
     return models;
   }

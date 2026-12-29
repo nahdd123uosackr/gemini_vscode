@@ -5,6 +5,8 @@ import {
   buildGenerateRequest,
   buildModelHeader,
   deltaFromSnapshot,
+  describeApiModel,
+  describeWebModel,
   extractEvents,
   extractInitTokens,
   findWebModel,
@@ -68,6 +70,18 @@ test("buildModelHeader encodes id, tier and thinking flag", () => {
 
   const thinking = findWebModel("gemini-3-flash-thinking");
   assert.equal(JSON.parse(buildModelHeader(thinking, "S"))[15], 2);
+});
+
+test("model descriptions reflect sign-in state (models always registered)", () => {
+  const flash = findWebModel("gemini-3-flash");
+  const signedOut = describeWebModel(flash, false);
+  assert.match(signedOut.detail, /Sign in/);
+  assert.match(signedOut.tooltip, /Sign in with Browser/);
+  const signedIn = describeWebModel(flash, true);
+  assert.equal(signedIn.detail, flash.detail);
+  const apiModel = { id: "api-gemini-2.5-flash", detail: "D" };
+  assert.match(describeApiModel(apiModel, false).detail, /API key/);
+  assert.equal(describeApiModel(apiModel, true).detail, "D");
 });
 
 test("buildGenerateRequest shapes f.req like the web app", () => {
