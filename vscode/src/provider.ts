@@ -12,6 +12,7 @@ import {
   findWebModel,
   flattenTranscript,
   GeminiWebError,
+  isTransientRelayFailure,
   repairToolCallPaths,
   streamGeminiApi,
   streamGeminiWeb,
@@ -373,6 +374,24 @@ export class GeminiChatProvider
   }
 }
 
+function delay(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 function taskCompleteSummary(text: string): string {
   const line = text
     .split(/\r?\n/)
@@ -477,6 +496,7 @@ export async function runGeminiTurn(
     }
   }
 
+  let transientRetries = 0;
   for (let attempt = 0; attempt < caps.length; attempt++) {
     const cap = caps[attempt];
     const context =
@@ -533,6 +553,7 @@ export async function runGeminiTurn(
         rid: result.rid || undefined,
       };
     } catch (error) {
+      if (callbacks.signal.aborted) throw error;
       // Older browser companions drop the numeric code on the relay, so also
       // recognize the 1173 text in the error message.
       const message = error instanceof Error ? error.message : String(error ?? "");
@@ -540,10 +561,26 @@ export async function runGeminiTurn(
         (error instanceof GeminiWebError && error.code === 1173) ||
         message.includes("(1173)") ||
         message.includes("error 1173");
-      if (!tooLarge || emitted || attempt === caps.length - 1) throw error;
-      callbacks.onLog?.(
-        `Gemini error 1173 at cap ${cap} chars (prompt ${prompt.length}); retrying shorter`,
-      );
+      if (tooLarge) {
+        if (emitted || attempt === caps.length - 1) throw error;
+        callbacks.onLog?.(
+          `Gemini error 1173 at cap ${cap} chars (prompt ${prompt.length}); retrying shorter`,
+        );
+        continue;
+      }
+      // Like M365's streamCopilotTurnWithRetry: retry a transient stall/relay
+      // failure once, but never after any text/thoughts reached the user.
+      if (!emitted && transientRetries < 1 && isTransientRelayFailure(error)) {
+        transientRetries += 1;
+        callbacks.onLog?.(
+          `transient ${usedTransport} failure at cap ${cap} (${message}); retrying once in 1.2s`,
+        );
+        await delay(1_200, callbacks.signal);
+        if (callbacks.signal.aborted) throw error;
+        attempt -= 1;
+        continue;
+      }
+      throw error;
     }
   }
   throw new Error("Gemini request failed after transcript shrink retries.");

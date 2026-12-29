@@ -12,10 +12,17 @@ import {
   findApiModel,
   findWebModel,
   flattenTranscript,
+  GeminiWebError,
   geminiInitUrl,
   FrameParser,
   isGeminiServerHealth,
+  isTransientRelayFailure,
   locateGeminiServer,
+  RELAY_FIRST_RESPONSE_TIMEOUT_MS,
+  RELAY_IDLE_TIMEOUT_MS,
+  RELAY_JOB_TIMEOUT_MS,
+  SERVER_PORTS,
+  serverPortFromHealth,
   parseApiSseLine,
   parseCookieInput,
   parseGoogleAccounts,
@@ -471,6 +478,35 @@ test("locateGeminiServer finds our port among strangers", async () => {
   assert.equal(found.port, 47833);
   const none = await locateGeminiServer(async () => null, [47831]);
   assert.equal(none, null);
+});
+
+test("shared relay port list covers all fallback ports and advertised port", () => {
+  assert.deepEqual([...SERVER_PORTS], [47831, 47832, 47833, 47834, 47835]);
+  assert.ok(RELAY_FIRST_RESPONSE_TIMEOUT_MS < RELAY_IDLE_TIMEOUT_MS);
+  assert.ok(RELAY_IDLE_TIMEOUT_MS < RELAY_JOB_TIMEOUT_MS);
+  assert.equal(
+    serverPortFromHealth(47831, { service: "gemini-vscode", port: 50000 }),
+    50000,
+  );
+  assert.equal(serverPortFromHealth(47831, { service: "gemini-vscode", port: 0 }), 47831);
+  assert.equal(
+    serverPortFromHealth(47831, { service: "gemini-vscode", port: "bad" }),
+    47831,
+  );
+});
+
+test("isTransientRelayFailure retries stalls but not auth or prompt errors", () => {
+  assert.equal(isTransientRelayFailure(new Error("Gemini web request timed out: no response within 60 seconds.")), true);
+  assert.equal(isTransientRelayFailure(new Error("Browser relay dropped the job (service worker restarted or browser closed).")), true);
+  assert.equal(isTransientRelayFailure(new Error("Failed to fetch")), true);
+  assert.equal(isTransientRelayFailure(new Error("Gemini web request failed (HTTP 503).")), true);
+  assert.equal(isTransientRelayFailure(new GeminiWebError("temporary", { code: 1013 })), true);
+  assert.equal(isTransientRelayFailure(new GeminiWebError("too large", { code: 1173 })), false);
+  assert.equal(isTransientRelayFailure(new GeminiWebError("quota", { code: 1037 })), false);
+  assert.equal(isTransientRelayFailure(new GeminiWebError("auth", { status: 401 })), false);
+  assert.equal(isTransientRelayFailure(new GeminiWebError("bad request", { status: 400 })), false);
+  assert.equal(isTransientRelayFailure(new Error("No Gemini web session. Sign in first.")), false);
+  assert.equal(isTransientRelayFailure(new Error("Gemini rejected the session (401).")), false);
 });
 
 test("streamGeminiWeb streams cumulative snapshots as deltas", async () => {

@@ -1,4 +1,4 @@
-import { isGeminiServerHealth, SERVER_PORTS } from "@gemini-vscode/core";
+import { isGeminiServerHealth, SERVER_PORTS, serverPortFromHealth } from "@gemini-vscode/core";
 
 function el<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id);
@@ -137,12 +137,18 @@ async function selectAccount(account: GoogleAccount): Promise<void> {
 /** Probe the candidate ports like the background does; popup-local check. */
 async function probeVsCode(): Promise<number | null> {
   const checks = SERVER_PORTS.map(async (port) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1_500);
     try {
-      const response = await fetch(`http://127.0.0.1:${port}/health`);
+      const response = await fetch(`http://127.0.0.1:${port}/health`, {
+        signal: controller.signal,
+      });
       const health: unknown = await response.json();
-      return isGeminiServerHealth(health) ? port : null;
+      return isGeminiServerHealth(health) ? serverPortFromHealth(port, health) : null;
     } catch {
       return null;
+    } finally {
+      clearTimeout(timer);
     }
   });
   for (const result of await Promise.all(checks)) {

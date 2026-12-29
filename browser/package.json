@@ -1,6 +1,6 @@
 {
   "name": "gemini-web-browser",
-  "version": "0.9.8",
+  "version": "0.9.9",
   "private": true,
   "type": "module",
   "description": "Chrome companion for Gemini Web for VS Code: syncs the gemini.google.com session to the VS Code extension over loopback and relays chat requests through Chrome.",

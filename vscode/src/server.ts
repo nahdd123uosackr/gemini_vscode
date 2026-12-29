@@ -4,6 +4,11 @@ import {
   DEFAULT_PORT,
   GeminiWebError,
   hasSessionCookie,
+  isGeminiServerHealth,
+  RELAY_FIRST_RESPONSE_TIMEOUT_MS,
+  RELAY_IDLE_TIMEOUT_MS,
+  RELAY_JOB_TIMEOUT_MS,
+  RELAY_PROTOCOL_VERSION,
   SERVER_PORTS,
   type HealthResponse,
   type RelayChunkBody,
@@ -27,22 +32,32 @@ interface RelayJob {
   hl?: string;
   createdAt: number;
   pickedUp: boolean;
+  pickedUpAt?: number;
   queue: RelayChunk[];
   waiters: Array<() => void>;
   done: boolean;
   cancelled: boolean;
   error?: string;
   errorCode?: number;
-  timer: NodeJS.Timeout;
+  watchdog?: NodeJS.Timeout;
+  hasOutput: boolean;
+  firstOutputAt?: number;
+  lastActivityAt: number;
+  chunkCount: number;
+  textChars: number;
+  thoughtsChars: number;
 }
 
-const JOB_TIMEOUT_MS = 5 * 60 * 1000;
-const MAX_BODY_BYTES = 64 * 1024;
-const SERVER_VERSION = "0.9.8";
+const MAX_BODY_BYTES = 256 * 1024;
+const SERVER_VERSION = "0.9.9";
 /** A browser that polls at least this often counts as connected. */
 const RELAY_FRESH_MS = 45_000;
 const PICKUP_TIMEOUT_MS = 45_000;
 const POLL_MAX_WAIT_S = 25;
+const OWNER_PROBE_TIMEOUT_MS = 1_500;
+const ABANDONED_GRACE_MS = 3_000;
+
+class PayloadTooLargeError extends Error {}
 
 /**
  * Origins allowed to talk to the loopback server. A web page cannot forge a
@@ -60,6 +75,33 @@ function isAllowedOrigin(origin: string | undefined): boolean {
   );
 }
 
+/** Who answers /health on a taken port: our service name, or null for a stranger. */
+function probeServerOwner(port: number): Promise<string | null> {
+  return new Promise((resolve) => {
+    const request = http.get(
+      { host: "127.0.0.1", port, path: "/health", timeout: OWNER_PROBE_TIMEOUT_MS },
+      (response) => {
+        let body = "";
+        response.setEncoding("utf8");
+        response.on("data", (chunk: string) => {
+          if (body.length < 4096) body += chunk;
+        });
+        response.on("end", () => {
+          try {
+            const health: unknown = JSON.parse(body);
+            resolve(isGeminiServerHealth(health) ? health.service : null);
+          } catch {
+            resolve(null);
+          }
+        });
+        response.on("error", () => resolve(null));
+      },
+    );
+    request.on("timeout", () => request.destroy());
+    request.on("error", () => resolve(null));
+  });
+}
+
 /**
  * Loopback-only local server. The browser extension pushes session
  * cookies/bootstrap tokens to POST /sync and executes relay jobs fetched
@@ -69,7 +111,7 @@ function isAllowedOrigin(origin: string | undefined): boolean {
  * caller via the Origin allowlist above.
  */
 export class LocalServer {
-  private httpServer?: http.Server;
+  private readonly httpServers: http.Server[] = [];
   private readonly jobs = new Map<string, RelayJob>();
   private readonly pendingJobs: string[] = [];
   private readonly pollWaiters = new Set<() => void>();
@@ -88,19 +130,60 @@ export class LocalServer {
   }
 
   async start(preferredPort: number): Promise<number> {
-    const candidates = [
-      preferredPort,
-      ...SERVER_PORTS.filter((p) => p !== preferredPort),
-      preferredPort + 3,
-      preferredPort + 4,
-    ];
+    const preferred =
+      Number.isInteger(preferredPort) && preferredPort >= 1024 && preferredPort <= 65_535
+        ? preferredPort
+        : DEFAULT_PORT;
+    const candidates = [...new Set([preferred, ...SERVER_PORTS])];
     for (const port of candidates) {
       try {
-        await this.listen(port);
+        const server = await this.listen(port);
+        this.httpServers.push(server);
+        server.on("error", (error: Error) => this.log(`Local server error: ${error.message}`));
         this.port = port;
+        // A custom preferred port is outside the shared discovery list, so
+        // also listen on the first free shared port and let /health advertise
+        // the real port. All listeners share this LocalServer's state.
+        if (!(SERVER_PORTS as readonly number[]).includes(port)) {
+          let discoverable = false;
+          for (const shared of SERVER_PORTS) {
+            try {
+              const discovery = await this.listen(shared);
+              this.httpServers.push(discovery);
+              discovery.on("error", (error: Error) =>
+                this.log(`Local discovery server error: ${error.message}`),
+              );
+              this.log(`Relay discovery on 127.0.0.1:${shared} points to custom port ${port}.`);
+              discoverable = true;
+              break;
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code === "EADDRINUSE") {
+                const owner = await probeServerOwner(shared);
+                if (owner) {
+                  discoverable = true; // another discoverable instance already exists
+                  break;
+                }
+              }
+            }
+          }
+          if (!discoverable) {
+            this.log(
+              `Could not open a shared discovery port for custom port ${port}; ` +
+                `the browser extension may not find this server automatically.`,
+            );
+          }
+        }
         return port;
-      } catch {
-        // Busy port: fall through to the next candidate.
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EADDRINUSE") {
+          const owner = await probeServerOwner(port);
+          if (owner) {
+            throw new Error(
+              `Gemini Web local server is already running on 127.0.0.1:${port} (${owner}).`,
+            );
+          }
+        }
+        // Busy or foreign port: fall through to the next candidate.
       }
     }
     throw new Error("Gemini Web: no free loopback port for the local server.");
@@ -123,23 +206,26 @@ export class LocalServer {
       );
     }
     const jobId = crypto.randomUUID();
+    const now = Date.now();
     const job: RelayJob = {
       id: jobId,
       prompt: input.prompt,
       model: input.model,
       hl: input.hl,
-      createdAt: Date.now(),
+      createdAt: now,
       pickedUp: false,
       queue: [],
       waiters: [],
       done: false,
       cancelled: false,
-      timer: setTimeout(() => {
-        job.error = "Gemini web request timed out after 5 minutes.";
-        this.finishJob(job);
-      }, JOB_TIMEOUT_MS),
+      hasOutput: false,
+      lastActivityAt: now,
+      chunkCount: 0,
+      textChars: 0,
+      thoughtsChars: 0,
     };
     this.jobs.set(jobId, job);
+    this.scheduleWatchdog(job);
     this.pendingJobs.push(jobId);
     this.notifyPollWaiters();
     const onAbort = () => this.cancelJob(jobId);
@@ -151,16 +237,10 @@ export class LocalServer {
     const startedAt = Date.now();
     return {
       async *[Symbol.asyncIterator](): AsyncGenerator<RelayChunk> {
-        let chunks = 0;
-        let textChars = 0;
-        let thoughtsChars = 0;
         try {
           for (;;) {
             const next = job.queue.shift();
             if (next) {
-              chunks += 1;
-              textChars += next.text?.length ?? 0;
-              thoughtsChars += next.thoughts?.length ?? 0;
               yield next;
               continue;
             }
@@ -173,18 +253,14 @@ export class LocalServer {
               }
               return;
             }
-            if (!job.pickedUp && Date.now() - job.createdAt > PICKUP_TIMEOUT_MS) {
-              job.error =
-                "Browser relay did not pick up the job (is the browser still open with the companion extension?)";
-              server.finishJob(job);
-              continue;
-            }
             await server.waitForWake(job, 5_000);
           }
         } finally {
           server.debugLog(
             `relay job ${jobId.slice(0, 8)} done in ${Date.now() - startedAt}ms: ` +
-              `chunks=${chunks} text=${textChars} chars, thoughts=${thoughtsChars} chars` +
+              `pickedUp=${job.pickedUp ? `${(job.pickedUpAt ?? now) - job.createdAt}ms` : "no"} ` +
+              `firstOutput=${job.firstOutputAt ? `${job.firstOutputAt - now}ms` : "no"} ` +
+              `chunks=${job.chunkCount} text=${job.textChars} chars, thoughts=${job.thoughtsChars} chars` +
               `${job.error ? ` error="${job.error}"` : ""}${job.cancelled ? " cancelled" : ""}`,
           );
           input.signal?.removeEventListener("abort", onAbort);
@@ -194,14 +270,62 @@ export class LocalServer {
     };
   }
 
+  private scheduleWatchdog(job: RelayJob): void {
+    if (job.done) return;
+    if (job.watchdog) clearTimeout(job.watchdog);
+    const now = Date.now();
+    const hardDeadline = job.createdAt + RELAY_JOB_TIMEOUT_MS;
+    let deadline: number;
+    let message: string;
+    if (!job.pickedUp) {
+      deadline = job.createdAt + PICKUP_TIMEOUT_MS;
+      message =
+        "Browser relay did not pick up the job (is the browser still open with the companion extension?)";
+    } else if (!job.hasOutput) {
+      deadline = (job.pickedUpAt ?? job.createdAt) + RELAY_FIRST_RESPONSE_TIMEOUT_MS;
+      message =
+        `Gemini web request timed out: no response within ` +
+        `${Math.round(RELAY_FIRST_RESPONSE_TIMEOUT_MS / 1000)} seconds.`;
+    } else {
+      deadline = job.lastActivityAt + RELAY_IDLE_TIMEOUT_MS;
+      message =
+        `Gemini web request stalled: no output for ` +
+        `${Math.round(RELAY_IDLE_TIMEOUT_MS / 1000)} seconds.`;
+    }
+    if (hardDeadline <= deadline) {
+      deadline = hardDeadline;
+      message = "Gemini web request timed out after 5 minutes.";
+    }
+    job.watchdog = setTimeout(() => {
+      if (job.done) return;
+      this.failJobAndCancelBrowser(job, message);
+    }, Math.max(0, deadline - now));
+  }
+
+  /** Fail a job on timeout/stall and tell the browser to abort its fetch. */
+  private failJobAndCancelBrowser(job: RelayJob, message: string): void {
+    if (job.done) return;
+    job.error = message;
+    const pendingIndex = this.pendingJobs.indexOf(job.id);
+    if (pendingIndex >= 0) this.pendingJobs.splice(pendingIndex, 1);
+    if (job.pickedUp) this.cancelledJobIds.add(job.id);
+    this.notifyPollWaiters();
+    this.debugLog(
+      `relay job ${job.id.slice(0, 8)} watchdog fired after ` +
+        `${Date.now() - job.createdAt}ms: ${message}`,
+    );
+    this.finishJob(job);
+  }
+
   cancelJob(jobId: string): void {
     const job = this.jobs.get(jobId);
     if (!job || job.done) return;
     job.cancelled = true;
-    this.cancelledJobIds.add(jobId);
+    if (job.pickedUp) this.cancelledJobIds.add(jobId);
     const pendingIndex = this.pendingJobs.indexOf(jobId);
     if (pendingIndex >= 0) this.pendingJobs.splice(pendingIndex, 1);
     this.notifyPollWaiters();
+    this.debugLog(`relay job ${jobId.slice(0, 8)} cancelled by client`);
     this.finishJob(job);
   }
 
@@ -212,15 +336,25 @@ export class LocalServer {
       job.cancelled = true;
       this.finishJob(job);
     }
-    const server = this.httpServer;
-    this.httpServer = undefined;
-    if (server) {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
+    const servers = this.httpServers.splice(0);
+    await Promise.all(
+      servers.map(
+        (server) =>
+          new Promise<void>((resolve) => {
+            server.close(() => resolve());
+            (
+              server as http.Server & { closeAllConnections?: () => void }
+            ).closeAllConnections?.();
+          }),
+      ),
+    );
   }
 
   private cleanupJob(job: RelayJob): void {
-    clearTimeout(job.timer);
+    if (job.watchdog) {
+      clearTimeout(job.watchdog);
+      job.watchdog = undefined;
+    }
     this.jobs.delete(job.id);
     this.wake(job);
   }
@@ -228,7 +362,10 @@ export class LocalServer {
   private finishJob(job: RelayJob): void {
     if (job.done) return;
     job.done = true;
-    clearTimeout(job.timer);
+    if (job.watchdog) {
+      clearTimeout(job.watchdog);
+      job.watchdog = undefined;
+    }
     this.wake(job);
   }
 
@@ -269,18 +406,40 @@ export class LocalServer {
     });
   }
 
-  private listen(port: number): Promise<void> {
+  private listen(port: number): Promise<http.Server> {
     return new Promise((resolve, reject) => {
       const server = http.createServer((req, res) => {
         void this.handleHttp(req, res);
       });
-      server.once("error", reject);
-      server.listen(port, "127.0.0.1", () => {
-        server.removeListener("error", reject);
-        this.httpServer = server;
-        resolve();
-      });
+      const onError = (error: Error): void => {
+        server.removeListener("listening", onListening);
+        reject(error);
+      };
+      const onListening = (): void => {
+        server.removeListener("error", onError);
+        resolve(server);
+      };
+      server.once("error", onError);
+      server.once("listening", onListening);
+      server.listen(port, "127.0.0.1");
     });
+  }
+
+  /** Browser stopped reporting an active job (e.g. MV3 worker restarted). */
+  private failAbandonedJobs(active: ReadonlySet<string>): void {
+    const now = Date.now();
+    for (const job of this.jobs.values()) {
+      if (job.done || !job.pickedUp) continue;
+      if (
+        !active.has(job.id) &&
+        job.pickedUpAt !== undefined &&
+        now - job.pickedUpAt > ABANDONED_GRACE_MS
+      ) {
+        job.error = "Browser relay dropped the job (service worker restarted or browser closed).";
+        this.debugLog(`relay job ${job.id.slice(0, 8)} abandoned by browser`);
+        this.finishJob(job);
+      }
+    }
   }
 
   private async handlePoll(
@@ -288,10 +447,6 @@ export class LocalServer {
     res: http.ServerResponse,
     url: URL,
   ): Promise<void> {
-    if (!isAllowedOrigin(req.headers.origin)) {
-      this.sendJson(res, 403, { ok: false, error: "Origin not allowed" });
-      return;
-    }
     if (Date.now() - this.lastPollAt >= RELAY_FRESH_MS) {
       this.log("Browser relay connected.");
     }
@@ -303,6 +458,7 @@ export class LocalServer {
     const active = new Set(
       (url.searchParams.get("active") ?? "").split(",").filter(Boolean),
     );
+    this.failAbandonedJobs(active);
     const hasDeliverable = () =>
       this.pendingJobs.length > 0 || [...active].some((id) => this.cancelledJobIds.has(id));
     if (!hasDeliverable()) {
@@ -320,6 +476,12 @@ export class LocalServer {
       const job = this.jobs.get(jobId);
       if (job && !job.done) {
         job.pickedUp = true;
+        job.pickedUpAt = Date.now();
+        job.lastActivityAt = job.pickedUpAt;
+        this.scheduleWatchdog(job);
+        this.debugLog(
+          `relay job ${job.id.slice(0, 8)} picked up after ${job.pickedUpAt - job.createdAt}ms`,
+        );
         jobRequest = {
           jobId: job.id,
           prompt: job.prompt,
@@ -335,11 +497,19 @@ export class LocalServer {
     this.sendJson(res, 200, body);
   }
 
-  private async readJsonBody<T>(req: http.IncomingMessage): Promise<T | undefined> {
+  private async readJsonBody<T>(
+    req: http.IncomingMessage,
+  ): Promise<{ value?: T; error?: "too-large" | "invalid" }> {
+    let raw: string;
     try {
-      return JSON.parse(await this.readBody(req)) as T;
+      raw = await this.readBody(req);
+    } catch (error) {
+      return { error: error instanceof PayloadTooLargeError ? "too-large" : "invalid" };
+    }
+    try {
+      return { value: JSON.parse(raw) as T };
     } catch {
-      return undefined;
+      return { error: "invalid" };
     }
   }
 
@@ -347,22 +517,53 @@ export class LocalServer {
     req: http.IncomingMessage,
     res: http.ServerResponse,
   ): Promise<void> {
-    if (!isAllowedOrigin(req.headers.origin)) {
-      this.sendJson(res, 403, { ok: false, error: "Origin not allowed" });
+    const parsed = await this.readJsonBody<RelayChunkBody>(req);
+    if (parsed.error) {
+      this.sendJson(res, parsed.error === "too-large" ? 413 : 400, {
+        ok: false,
+        error: parsed.error === "too-large" ? "Payload too large" : "invalid chunk",
+      });
       return;
     }
-    const body = await this.readJsonBody<RelayChunkBody>(req);
+    const body = parsed.value;
     if (!body?.jobId) {
       this.sendJson(res, 400, { ok: false, error: "invalid chunk" });
       return;
     }
     const job = this.jobs.get(body.jobId);
-    if (job && !job.done) {
+    if (!job || job.done) {
+      this.sendJson(res, 404, { ok: false, error: "unknown or expired job" });
+      return;
+    }
+    const hasDelta = Boolean(body.text || body.thoughts);
+    if (hasDelta) {
+      if (body.text) {
+        job.textChars += body.text.length;
+      }
+      if (body.thoughts) {
+        job.thoughtsChars += body.thoughts.length;
+      }
+      job.chunkCount += 1;
+      if (!job.hasOutput) {
+        job.hasOutput = true;
+        job.firstOutputAt = Date.now();
+        this.debugLog(
+          `relay job ${job.id.slice(0, 8)} first output after ` +
+            `${job.firstOutputAt - job.createdAt}ms`,
+        );
+      }
+      job.lastActivityAt = Date.now();
       job.queue.push({
         ...(body.text ? { text: body.text } : {}),
         ...(body.thoughts ? { thoughts: body.thoughts } : {}),
       });
+      this.scheduleWatchdog(job);
       this.wake(job);
+    } else if (job.hasOutput) {
+      // Empty body from the browser is a liveness heartbeat while upstream
+      // sends frames without new text; it keeps the idle timer alive.
+      job.lastActivityAt = Date.now();
+      this.scheduleWatchdog(job);
     }
     this.sendJson(res, 200, { ok: true });
   }
@@ -371,17 +572,21 @@ export class LocalServer {
     req: http.IncomingMessage,
     res: http.ServerResponse,
   ): Promise<void> {
-    if (!isAllowedOrigin(req.headers.origin)) {
-      this.sendJson(res, 403, { ok: false, error: "Origin not allowed" });
+    const parsed = await this.readJsonBody<RelayDoneBody>(req);
+    if (parsed.error) {
+      this.sendJson(res, parsed.error === "too-large" ? 413 : 400, {
+        ok: false,
+        error: parsed.error === "too-large" ? "Payload too large" : "invalid done",
+      });
       return;
     }
-    const body = await this.readJsonBody<RelayDoneBody>(req);
+    const body = parsed.value;
     if (!body?.jobId) {
       this.sendJson(res, 400, { ok: false, error: "invalid done" });
       return;
     }
     const job = this.jobs.get(body.jobId);
-    if (job) {
+    if (job && !job.done) {
       if (body.error) {
         job.error = body.error;
         if (body.code) job.errorCode = body.code;
@@ -396,9 +601,14 @@ export class LocalServer {
     res: http.ServerResponse,
   ): Promise<void> {
     this.applyCors(req, res);
+    const originAllowed = isAllowedOrigin(req.headers.origin);
     if (req.method === "OPTIONS") {
-      res.writeHead(204);
+      res.writeHead(originAllowed ? 204 : 403);
       res.end();
+      return;
+    }
+    if (!originAllowed) {
+      this.sendJson(res, 403, { ok: false, error: "Origin not allowed" });
       return;
     }
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -408,7 +618,10 @@ export class LocalServer {
         app: "gemini-vscode",
         service: "gemini-vscode",
         version: SERVER_VERSION,
+        protocol: RELAY_PROTOCOL_VERSION,
         relayConnected: this.relayConnected,
+        relayLastPollAt: this.lastPollAt || undefined,
+        activeRelayJobs: this.jobs.size,
         hasSession: await this.store.hasWebSession(),
         port: this.port,
       };
@@ -438,17 +651,22 @@ export class LocalServer {
     req: http.IncomingMessage,
     res: http.ServerResponse,
   ): Promise<void> {
-    const raw = await this.readBody(req);
+    let raw: string;
+    try {
+      raw = await this.readBody(req);
+    } catch (error) {
+      if (error instanceof PayloadTooLargeError) {
+        this.sendJson(res, 413, { ok: false, error: "Payload too large" });
+      } else {
+        this.sendJson(res, 400, { ok: false, error: "could not read body" });
+      }
+      return;
+    }
     let payload: SyncPayload;
     try {
       payload = JSON.parse(raw) as SyncPayload;
     } catch {
       this.sendJson(res, 400, { ok: false, error: "invalid json" });
-      return;
-    }
-    if (!isAllowedOrigin(req.headers.origin)) {
-      this.log(`Rejected sync from disallowed origin ${req.headers.origin}.`);
-      this.sendJson(res, 403, { ok: false, error: "Origin not allowed" });
       return;
     }
     if (payload.cookies && hasSessionCookie(payload.cookies)) {
@@ -465,17 +683,24 @@ export class LocalServer {
     return new Promise((resolve, reject) => {
       const chunks: Buffer[] = [];
       let size = 0;
+      let failed = false;
       req.on("data", (chunk: Buffer) => {
+        if (failed) return;
         size += chunk.length;
         if (size > MAX_BODY_BYTES) {
-          reject(new Error("sync payload too large"));
+          failed = true;
+          reject(new PayloadTooLargeError());
           req.destroy();
           return;
         }
         chunks.push(chunk);
       });
-      req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-      req.on("error", reject);
+      req.on("end", () => {
+        if (!failed) resolve(Buffer.concat(chunks).toString("utf8"));
+      });
+      req.on("error", (error) => {
+        if (!failed) reject(error);
+      });
     });
   }
 
@@ -485,6 +710,7 @@ export class LocalServer {
       res.setHeader("Access-Control-Allow-Origin", origin);
       res.setHeader("Access-Control-Allow-Headers", "Content-Type");
       res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+      res.setHeader("Vary", "Origin");
     }
   }
 

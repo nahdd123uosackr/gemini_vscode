@@ -12,7 +12,12 @@ import {
   parseGoogleAccounts,
   pickSessionCookies,
   randomUuid,
+  RELAY_FIRST_RESPONSE_TIMEOUT_MS,
+  RELAY_IDLE_TIMEOUT_MS,
+  RELAY_JOB_TIMEOUT_MS,
+  RELAY_SYNC_COOLDOWN_MS,
   SERVER_PORTS,
+  serverPortFromHealth,
   SESSION_COOKIE_NAMES,
   type GoogleAccount,
   type InitTokens,
@@ -38,10 +43,21 @@ const ACCOUNT_FETCH_TIMEOUT_MS = 12_000;
 const ACCOUNT_CHOOSER_URL =
   "https://accounts.google.com/AccountChooser?service=wise&continue=" +
   encodeURIComponent("https://gemini.google.com/app");
-const HEALTH_TIMEOUT_MS = 900;
+const HEALTH_TIMEOUT_MS = 1_500;
 const POLL_WAIT_S = 20;
 const POLL_TIMEOUT_MS = 26_000;
 const POLL_RETRY_MS = 3_000;
+const RELAY_POST_TIMEOUT_MS = 10_000;
+const RELAY_POST_ATTEMPTS = 4;
+const HEARTBEAT_POST_GAP_MS = 25_000;
+const SYNC_STATE_KEY = "gw_syncState";
+
+interface SyncState {
+  lastAttemptAt?: number;
+  lastSuccessAt?: number;
+  lastStamp?: string;
+  lastError?: string;
+}
 
 let polling = false;
 let relayConnected = false;
@@ -82,43 +98,90 @@ async function readHealth(port: number): Promise<unknown> {
  * Find the VS Code server with no pairing secret (the M365 companion model):
  * probe the candidate ports and trust only the one answering as ours.
  */
-async function locateServerPort(): Promise<number | null> {
+async function locateServerPort(forceRefresh = false): Promise<number | null> {
   const stored = await chrome.storage.local.get(["gw_serverPort"]);
   const cached = typeof stored.gw_serverPort === "number" ? stored.gw_serverPort : null;
-  if (cached) {
+  if (!forceRefresh && cached) {
     const health = await readHealth(cached).catch(() => null);
-    if (isGeminiServerHealth(health)) return cached;
+    if (isGeminiServerHealth(health)) {
+      const target = serverPortFromHealth(cached, health);
+      if (target !== cached) await chrome.storage.local.set({ gw_serverPort: target });
+      return target;
+    }
   }
   const found = await locateGeminiServer(readHealth, SERVER_PORTS).catch(() => null);
   if (!found) return null;
-  await chrome.storage.local.set({ gw_serverPort: found.port });
-  return found.port;
+  const target = serverPortFromHealth(found.port, found.health);
+  await chrome.storage.local.set({ gw_serverPort: target });
+  return target;
+}
+
+/**
+ * POST to the loopback server with M365-style recovery: if the cached port
+ * answers no more (VS Code restarted on a fallback port), re-locate it and
+ * retry the request once on the new port.
+ */
+async function postJsonToServer(path: string, body: unknown): Promise<Response> {
+  let port = await locateServerPort();
+  if (!port) {
+    throw new Error("VS Code not reachable on 127.0.0.1 (open VS Code with Gemini Web enabled).");
+  }
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      return await fetch(`http://127.0.0.1:${port}${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch (error) {
+      lastError = error;
+      const next = await locateServerPort(true).catch(() => null);
+      if (!next || next === port) break;
+      port = next;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
 
 async function postSync(payload: SyncPayload): Promise<boolean> {
-  const port = await locateServerPort();
-  if (!port) {
-    await setStatus({
-      lastError: "VS Code not reachable on 127.0.0.1 (open VS Code with Gemini Web enabled).",
-    });
-    return false;
-  }
   try {
-    const response = await fetch(`http://127.0.0.1:${port}/sync`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
+    const response = await postJsonToServer("/sync", payload);
     if (response.ok) {
       await setStatus({ lastSyncAt: Date.now(), lastError: "" });
       return true;
     }
     await setStatus({ lastError: `VS Code rejected the sync (HTTP ${response.status}).` });
     return false;
-  } catch {
-    await setStatus({ lastError: "Could not reach the VS Code server." });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    await setStatus({
+      lastError: message.includes("not reachable")
+        ? message
+        : `Could not reach the VS Code server: ${message}`,
+    });
     return false;
   }
+}
+
+function fingerprint(value: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < value.length; i += 1) {
+    hash ^= value.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `${value.length}:${(hash >>> 0).toString(16)}`;
+}
+
+async function getSyncState(): Promise<SyncState> {
+  const stored = await chrome.storage.local.get([SYNC_STATE_KEY]);
+  const value = stored[SYNC_STATE_KEY];
+  return value && typeof value === "object" ? (value as SyncState) : {};
+}
+
+async function putSyncState(state: SyncState): Promise<void> {
+  await chrome.storage.local.set({ [SYNC_STATE_KEY]: state });
 }
 
 async function collectCookies(): Promise<SessionCookies> {
@@ -138,7 +201,7 @@ function cookieHeader(cookies: SessionCookies): string {
     .join("; ");
 }
 
-async function syncCookies(): Promise<{ ok: boolean; error?: string }> {
+async function syncCookies(force = false): Promise<{ ok: boolean; error?: string }> {
   const cookies = await collectCookies();
   if (!cookies["__Secure-1PSID"]) {
     await setStatus({
@@ -147,11 +210,43 @@ async function syncCookies(): Promise<{ ok: boolean; error?: string }> {
     });
     return { ok: false, error: "not-signed-in" };
   }
+  const stamp = `cookies:${fingerprint(cookieHeader(cookies))}`;
+  const now = Date.now();
+  const state = await getSyncState();
+  // Already synced this exact session: avoid a POST every heartbeat.
+  if (!force && state.lastStamp === stamp && state.lastSuccessAt) {
+    return { ok: true };
+  }
+  // Throttle failures/changes so a closed VS Code is not hammered.
+  if (
+    !force &&
+    state.lastAttemptAt !== undefined &&
+    now - state.lastAttemptAt >= 0 &&
+    now - state.lastAttemptAt < RELAY_SYNC_COOLDOWN_MS
+  ) {
+    return { ok: false, error: "cooldown" };
+  }
+  await putSyncState({ ...state, lastAttemptAt: now });
   const ok = await postSync({ cookies, source: "chrome-extension" });
-  return ok ? { ok: true } : { ok: false, error: "sync-failed" };
+  const latest = await getSyncState();
+  if (ok) {
+    await putSyncState({
+      lastAttemptAt: now,
+      lastSuccessAt: Date.now(),
+      lastStamp: stamp,
+      lastError: undefined,
+    });
+    return { ok: true };
+  }
+  await putSyncState({ ...latest, lastAttemptAt: now, lastError: "sync-failed" });
+  return { ok: false, error: "sync-failed" };
 }
 
-async function ensureTokens(force = false): Promise<InitTokens> {
+async function syncTokens(tokens: InitTokens, source: string): Promise<boolean> {
+  return postSync({ tokens, source });
+}
+
+async function ensureTokens(force = false, signal?: AbortSignal): Promise<InitTokens> {
   const authuser = await getSelectedAuthuser();
   if (!force) {
     const stored = await chrome.storage.local.get(["gw_tokens", "gw_tokensAt"]);
@@ -161,7 +256,10 @@ async function ensureTokens(force = false): Promise<InitTokens> {
       return tokens;
     }
   }
-  const response = await fetch(geminiInitUrl(authuser), { credentials: "include" });
+  const response = await fetch(geminiInitUrl(authuser), {
+    credentials: "include",
+    signal: signal ?? AbortSignal.timeout(20_000),
+  });
   if (!response.ok) {
     throw new Error(`Failed to load gemini.google.com (HTTP ${response.status}).`);
   }
@@ -173,7 +271,7 @@ async function ensureTokens(force = false): Promise<InitTokens> {
     throw new Error("No SNlM0e token: sign in at gemini.google.com and try again.");
   }
   await chrome.storage.local.set({ gw_tokens: tokens, gw_tokensAt: Date.now() });
-  void postSync({ tokens, source: "chrome-extension-init" });
+  void syncTokens(tokens, "chrome-extension-init");
   return tokens;
 }
 
@@ -267,7 +365,7 @@ async function switchGoogleAccount(index: number): Promise<{ ok: boolean; error?
   }
   // Best-effort sync of cookies; switching still works while VS Code is closed
   // and the tokens are re-synced by ensureTokens / the next heartbeat.
-  await postSync({ cookies, source: "chrome-extension" });
+  await syncCookies(true);
   try {
     const tokens = await ensureTokens(true);
     ensurePolling();
@@ -284,22 +382,41 @@ async function switchGoogleAccount(index: number): Promise<{ ok: boolean; error?
  * results are posted back. A Manifest V3 service worker cannot hold a
  * WebSocket open, so there is no socket to flap — the pending poll fetch
  * is the keepalive, and the 30s alarm restarts polling after a worker
- * restart.
+ * restart. Posts retry with port re-discovery instead of dropping a delta
+ * silently, and a per-job watchdog aborts a stalled upstream fetch.
  */
 async function postRelay(
-  port: number,
+  portRef: { port: number },
   path: "/relay/chunk" | "/relay/done",
   body: RelayChunkBody | RelayDoneBody,
+  attempts = RELAY_POST_ATTEMPTS,
 ): Promise<void> {
-  try {
-    await fetch(`http://127.0.0.1:${port}${path}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-  } catch (error) {
-    console.warn(`[gemini-web] relay post ${path} failed:`, error);
+  let lastError: Error | undefined;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      const response = await fetch(`http://127.0.0.1:${portRef.port}${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(RELAY_POST_TIMEOUT_MS),
+      });
+      if (response.ok) return;
+      if (response.status === 404) {
+        throw new Error(`Relay server rejected ${path}: job expired (HTTP 404).`);
+      }
+      lastError = new Error(`relay post ${path} failed (HTTP ${response.status})`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (message.includes("job expired")) throw error instanceof Error ? error : new Error(message);
+      lastError = error instanceof Error ? error : new Error(message);
+    }
+    if (attempt < attempts - 1) {
+      await sleep(200 * 2 ** attempt);
+      const located = await locateServerPort(true).catch(() => null);
+      if (located) portRef.port = located;
+    }
   }
+  throw lastError ?? new Error(`relay post ${path} failed`);
 }
 
 async function runGenerate(input: {
@@ -312,8 +429,57 @@ async function runGenerate(input: {
   retried?: boolean;
 }): Promise<void> {
   const { jobId } = input;
+  const portRef = { port: input.port };
+  const requestController = new AbortController();
+  let abortFailure: string | undefined;
+  const onExternalAbort = (): void => {
+    requestController.abort();
+  };
+  if (input.signal.aborted) requestController.abort();
+  else input.signal.addEventListener("abort", onExternalAbort, { once: true });
+
+  let firstTimer: ReturnType<typeof setTimeout> | undefined;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  let hardTimer: ReturnType<typeof setTimeout> | undefined;
+  let gotFirstOutput = false;
+  const clearTimers = (): void => {
+    if (firstTimer) clearTimeout(firstTimer);
+    if (idleTimer) clearTimeout(idleTimer);
+    if (hardTimer) clearTimeout(hardTimer);
+    firstTimer = undefined;
+    idleTimer = undefined;
+    hardTimer = undefined;
+  };
+  const abortWithReason = (reason: string): void => {
+    if (input.signal.aborted || requestController.signal.aborted) return;
+    abortFailure = reason;
+    requestController.abort();
+  };
+  const armIdle = (): void => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(
+      () =>
+        abortWithReason(
+          `Gemini web response stalled: no data for ${Math.round(RELAY_IDLE_TIMEOUT_MS / 1000)} seconds.`,
+        ),
+      RELAY_IDLE_TIMEOUT_MS,
+    );
+  };
+  firstTimer = setTimeout(
+    () =>
+      abortWithReason(
+        `Gemini web request timed out: no response within ` +
+          `${Math.round(RELAY_FIRST_RESPONSE_TIMEOUT_MS / 1000)} seconds.`,
+      ),
+    RELAY_FIRST_RESPONSE_TIMEOUT_MS,
+  );
+  hardTimer = setTimeout(
+    () => abortWithReason("Gemini web request timed out after 5 minutes."),
+    RELAY_JOB_TIMEOUT_MS,
+  );
+
   try {
-    const tokens = await ensureTokens(input.retried !== true);
+    const tokens = await ensureTokens(input.retried !== true, requestController.signal);
     const req = buildGenerateRequest({
       prompt: input.prompt,
       model: input.model,
@@ -328,10 +494,11 @@ async function runGenerate(input: {
       headers: req.headers,
       body: req.body,
       credentials: "include",
-      signal: input.signal,
+      signal: requestController.signal,
     });
     if ((response.status === 401 || response.status === 400) && !input.retried) {
-      await ensureTokens(true);
+      clearTimers();
+      await ensureTokens(true, requestController.signal);
       await runGenerate({ ...input, retried: true });
       return;
     }
@@ -347,10 +514,21 @@ async function runGenerate(input: {
     let cid = "";
     let rid = "";
     let chunkCount = 0;
+    let postFailure: string | undefined;
+    let lastEnqueueAt = Date.now();
     // Chunks must reach the server in stream order; chain the posts.
     let postChain: Promise<void> = Promise.resolve();
-    const postChunk = (chunk: RelayChunkBody): void => {
-      postChain = postChain.then(() => postRelay(input.port, "/relay/chunk", chunk));
+    const enqueuePost = (chunk: RelayChunkBody): void => {
+      lastEnqueueAt = Date.now();
+      postChain = postChain.then(async () => {
+        if (postFailure) return;
+        try {
+          await postRelay(portRef, "/relay/chunk", chunk);
+        } catch (error) {
+          postFailure = error instanceof Error ? error.message : String(error);
+          abortWithReason(`Failed to deliver relay chunk: ${postFailure}`);
+        }
+      });
     };
     const startedAt = Date.now();
     console.log(
@@ -359,6 +537,9 @@ async function runGenerate(input: {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
+      // Any upstream data means the stream is alive; reset the idle watchdog.
+      armIdle();
+      let postedDelta = false;
       for (const event of extractEvents(parser.feed(decoder.decode(value, { stream: true })))) {
         if (event.errorCode) {
           throw new GeminiWebError(messageForErrorCode(event.errorCode), {
@@ -375,14 +556,31 @@ async function runGenerate(input: {
         lastThoughts = thoughtsDelta.full;
         if (textDelta.delta || thoughtsDelta.delta) {
           chunkCount += 1;
-          postChunk({
+          if (!gotFirstOutput) {
+            gotFirstOutput = true;
+            if (firstTimer) {
+              clearTimeout(firstTimer);
+              firstTimer = undefined;
+            }
+          }
+          armIdle();
+          enqueuePost({
             jobId,
             ...(textDelta.delta ? { text: textDelta.delta } : {}),
             ...(thoughtsDelta.delta ? { thoughts: thoughtsDelta.delta } : {}),
           });
+          postedDelta = true;
         }
       }
+      if (!postedDelta && Date.now() - lastEnqueueAt >= HEARTBEAT_POST_GAP_MS) {
+        // Upstream sent frames without text: tell the server the job is alive
+        // so its idle watchdog does not mistake it for a stuck request.
+        enqueuePost({ jobId });
+      }
     }
+    clearTimers();
+    await postChain;
+    if (postFailure) throw new Error(postFailure);
     console.log(
       `[gemini-web] relay job ${jobId.slice(0, 8)} done in ${Date.now() - startedAt}ms: ` +
         `chunks=${chunkCount} text=${lastText.length} chars, thoughts=${lastThoughts.length} chars`,
@@ -393,22 +591,29 @@ async function runGenerate(input: {
           "(free-tier quota, context overflow, or model downgrade)",
       );
     }
-    await postChain;
-    await postRelay(input.port, "/relay/done", {
+    await postRelay(portRef, "/relay/done", {
       jobId,
       cid: cid || undefined,
       rid: rid || undefined,
     });
   } catch (error) {
+    clearTimers();
     if (input.signal.aborted) return;
-    const message = error instanceof Error ? error.message : String(error);
+    const message = abortFailure ?? (error instanceof Error ? error.message : String(error));
     console.error(`[gemini-web] relay job ${jobId.slice(0, 8)} failed: ${message}`);
-    await postRelay(input.port, "/relay/done", {
+    await postRelay(portRef, "/relay/done", {
       jobId,
       error: message,
       ...(error instanceof GeminiWebError && error.code ? { code: error.code } : {}),
+    }).catch((postError) => {
+      console.warn(
+        `[gemini-web] relay job ${jobId.slice(0, 8)} could not report failure:`,
+        postError,
+      );
     });
   } finally {
+    clearTimers();
+    input.signal.removeEventListener("abort", onExternalAbort);
     activeJobs.delete(jobId);
   }
 }
@@ -526,7 +731,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         gw_tokens: tokens,
         gw_tokensAt: Date.now(),
       });
-      await postSync({ tokens, source: "chrome-extension-content" });
+      await syncTokens(tokens, "chrome-extension-content");
       await syncCookies();
       sendResponse({ ok: true });
       return;
@@ -556,7 +761,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       return;
     }
     if (message?.type === "syncNow") {
-      const sync = await syncCookies();
+      const sync = await syncCookies(true);
       if (sync.ok) {
         try {
           await ensureTokens(true);
