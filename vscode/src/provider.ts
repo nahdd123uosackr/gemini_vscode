@@ -10,11 +10,13 @@ import {
   findApiModel,
   findWebModel,
   flattenTranscript,
+  GeminiWebError,
   streamGeminiApi,
   streamGeminiWeb,
   ToolCallDecoder,
   WEB_MODELS,
   type ChatMessageLike,
+  type SessionCookies,
   type ToolCatalog,
 } from "@gemini-vscode/core";
 import type { LocalServer } from "./server.js";
@@ -373,56 +375,96 @@ export async function runGeminiTurn(
   if (!webModel) {
     throw new Error(`Unknown Gemini Web model: ${modelId}`);
   }
-  const maxChars = vscode.workspace
+  const configuredCap = vscode.workspace
     .getConfiguration("geminiWeb")
     .get<number>("maxTranscriptChars", 120_000);
-  const prompt = flattenTranscript(chatMessages, maxChars);
   const hl = getHl();
   const transport = getTransport();
   const usedTransport =
     transport === "relay" || (transport === "auto" && deps.server.relayConnected)
       ? "relay"
       : "direct";
-  callbacks.onLog?.(
-    `dispatch: transport=${usedTransport} model=${webModel.id} prompt=${prompt.length} chars`,
-  );
 
-  if (usedTransport === "relay") {
-    for await (const chunk of await deps.server.runRelayJob({
-      prompt,
-      model: webModel,
-      hl,
-      signal: callbacks.signal,
-    })) {
-      if (chunk.thoughts) callbacks.onThoughts(chunk.thoughts);
-      if (chunk.text) callbacks.onText(chunk.text);
+  // Error 1173 rejects the prompt before generation when it exceeds the
+  // model's context in tokens (chars are a poor proxy, especially for
+  // CJK text). Retry with a halved transcript cap while nothing was
+  // emitted yet. The cookies error stays outside the retry: it is a
+  // configuration problem, not a size problem.
+  const caps: number[] = [];
+  for (let cap = configuredCap; cap >= 8_000 && caps.length < 3; cap = Math.floor(cap / 2)) {
+    caps.push(cap);
+  }
+  if (caps.length === 0) caps.push(configuredCap);
+
+  let directCookies: SessionCookies | undefined;
+  if (usedTransport === "direct") {
+    directCookies = await deps.store.getCookies();
+    if (!directCookies) {
+      throw new Error(
+        "No Gemini web session. Run “Gemini Web: Sign in with Browser” and sync from the Chrome extension, or paste session cookies.",
+      );
     }
-    return { transport: "relay", promptChars: prompt.length };
   }
 
-  const cookies = await deps.store.getCookies();
-  if (!cookies) {
-    throw new Error(
-      "No Gemini web session. Run “Gemini Web: Sign in with Browser” and sync from the Chrome extension, or paste session cookies.",
+  for (let attempt = 0; attempt < caps.length; attempt++) {
+    const cap = caps[attempt];
+    const prompt = flattenTranscript(chatMessages, cap);
+    callbacks.onLog?.(
+      `dispatch: transport=${usedTransport} model=${webModel.id} prompt=${prompt.length} chars` +
+        (attempt > 0 ? ` (retry ${attempt} with cap ${cap})` : ""),
     );
+    let emitted = false;
+    const attemptCallbacks: TurnCallbacks = {
+      onText: (delta) => {
+        emitted = true;
+        callbacks.onText(delta);
+      },
+      onThoughts: (delta) => {
+        emitted = true;
+        callbacks.onThoughts(delta);
+      },
+      onLog: callbacks.onLog,
+      signal: callbacks.signal,
+    };
+    try {
+      if (usedTransport === "relay") {
+        for await (const chunk of await deps.server.runRelayJob({
+          prompt,
+          model: webModel,
+          hl,
+          signal: callbacks.signal,
+        })) {
+          if (chunk.thoughts) attemptCallbacks.onThoughts(chunk.thoughts);
+          if (chunk.text) attemptCallbacks.onText(chunk.text);
+        }
+        return { transport: "relay", promptChars: prompt.length };
+      }
+      const freshTokens =
+        (await deps.store.tokensAgeMs()) < FRESH_TOKEN_MS
+          ? await deps.store.getTokens()
+          : undefined;
+      const result = await streamGeminiWeb({
+        cookies: directCookies!, // set and validated above on the direct path
+        tokens: freshTokens?.at ? freshTokens : undefined,
+        model: webModel,
+        prompt,
+        hl,
+        callbacks: attemptCallbacks,
+      });
+      await deps.store.setTokens(result.tokens);
+      return {
+        transport: "direct",
+        promptChars: prompt.length,
+        cid: result.cid || undefined,
+        rid: result.rid || undefined,
+      };
+    } catch (error) {
+      const tooLarge = error instanceof GeminiWebError && error.code === 1173;
+      if (!tooLarge || emitted || attempt === caps.length - 1) throw error;
+      callbacks.onLog?.(
+        `Gemini error 1173 (prompt too large) at cap ${cap} chars; retrying shorter`,
+      );
+    }
   }
-  const freshTokens =
-    (await deps.store.tokensAgeMs()) < FRESH_TOKEN_MS
-      ? await deps.store.getTokens()
-      : undefined;
-  const result = await streamGeminiWeb({
-    cookies,
-    tokens: freshTokens?.at ? freshTokens : undefined,
-    model: webModel,
-    prompt,
-    hl,
-    callbacks,
-  });
-  await deps.store.setTokens(result.tokens);
-  return {
-    transport: "direct",
-    promptChars: prompt.length,
-    cid: result.cid || undefined,
-    rid: result.rid || undefined,
-  };
+  throw new Error("Gemini request failed after transcript shrink retries.");
 }

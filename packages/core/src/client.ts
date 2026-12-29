@@ -41,6 +41,13 @@ export function messageForErrorCode(code: number): string {
       return "Your IP address is temporarily blocked by Google (1060). Wait a while or use another network.";
     case 1013:
       return "Gemini hit a temporary error (1013). Please retry.";
+    case 1173:
+      return (
+        "Gemini rejected the prompt as too large for this model (1173) — the " +
+        "transcript likely exceeds the model's context in tokens even under the " +
+        "character cap. Start a new chat, use a larger-context model, or lower " +
+        "geminiWeb.maxTranscriptChars."
+      );
     default:
       return `Gemini web request failed (error ${code}).`;
   }

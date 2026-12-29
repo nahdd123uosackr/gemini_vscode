@@ -4,6 +4,7 @@ import {
   extractEvents,
   extractInitTokens,
   FrameParser,
+  GeminiWebError,
   INIT_URL,
   isGeminiServerHealth,
   locateGeminiServer,
@@ -276,7 +277,11 @@ async function runGenerate(input: {
     if (input.signal.aborted) return;
     const message = error instanceof Error ? error.message : String(error);
     console.error(`[gemini-web] relay job ${jobId.slice(0, 8)} failed: ${message}`);
-    await postRelay(input.port, "/relay/done", { jobId, error: message });
+    await postRelay(input.port, "/relay/done", {
+      jobId,
+      error: message,
+      ...(error instanceof GeminiWebError && error.code ? { code: error.code } : {}),
+    });
   } finally {
     activeJobs.delete(jobId);
   }

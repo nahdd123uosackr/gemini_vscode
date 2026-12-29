@@ -2,6 +2,7 @@ import * as http from "node:http";
 import * as vscode from "vscode";
 import {
   DEFAULT_PORT,
+  GeminiWebError,
   hasSessionCookie,
   SERVER_PORTS,
   type HealthResponse,
@@ -31,12 +32,13 @@ interface RelayJob {
   done: boolean;
   cancelled: boolean;
   error?: string;
+  errorCode?: number;
   timer: NodeJS.Timeout;
 }
 
 const JOB_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_BODY_BYTES = 64 * 1024;
-const SERVER_VERSION = "0.9.2";
+const SERVER_VERSION = "0.9.3";
 /** A browser that polls at least this often counts as connected. */
 const RELAY_FRESH_MS = 45_000;
 const PICKUP_TIMEOUT_MS = 45_000;
@@ -164,7 +166,11 @@ export class LocalServer {
             }
             if (job.done) {
               if (job.cancelled) return;
-              if (job.error) throw new Error(job.error);
+              if (job.error) {
+                throw job.errorCode
+                  ? new GeminiWebError(job.error, { code: job.errorCode })
+                  : new Error(job.error);
+              }
               return;
             }
             if (!job.pickedUp && Date.now() - job.createdAt > PICKUP_TIMEOUT_MS) {
@@ -376,7 +382,10 @@ export class LocalServer {
     }
     const job = this.jobs.get(body.jobId);
     if (job) {
-      if (body.error) job.error = body.error;
+      if (body.error) {
+        job.error = body.error;
+        if (body.code) job.errorCode = body.code;
+      }
       this.finishJob(job);
     }
     this.sendJson(res, 200, { ok: true });

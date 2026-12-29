@@ -94,6 +94,8 @@ export interface RelayChunkBody {
 export interface RelayDoneBody {
   jobId: string;
   error?: string;
+  /** Gemini web error code (e.g. 1173) when the failure came from upstream. */
+  code?: number;
   cid?: string;
   rid?: string;
 }
