@@ -575,6 +575,17 @@ export class GeminiChatProvider
         textChars += notice.length;
         flushText();
         this.log(`Gemini tool call remained incomplete (${finalIncomplete}).`);
+        if (catalog.callable.has("task_complete")) {
+          // Agent/autopilot hosts continue automatically when a turn ends
+          // without task_complete; without this, a persistently cut-off tool
+          // call loops forever instead of surfacing the notice to the user.
+          toolCallEmitted = true;
+          progress.report(
+            new vscode.LanguageModelToolCallPart(randomUUID(), "task_complete", {
+              summary: `Stopped: incomplete ${finalIncomplete} tool call`,
+            }),
+          );
+        }
       } else {
         flushText();
         if (!toolCallEmitted && finalProblem) {

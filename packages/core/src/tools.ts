@@ -744,20 +744,35 @@ export class ToolCallDecoder {
 
   private fenceTarget(language: string): FenceTarget | undefined {
     const name = this.resolveToolName(language);
+    const shell = this.fenced?.shell;
+    const isShellLanguage = shell !== undefined && SHELL_LANGUAGES.has(language.toLowerCase());
+    if (isShellLanguage) {
+      // A ```bash/sh block is a raw command for the shell tool even when the
+      // host also offers a tool literally named "bash": treating it as a
+      // normal JSON-only tool broke trailing-fence-stripped commands and
+      // caused repeated incomplete-call loops.
+      const sameAsShellTool = !name || normalizeName(name) === normalizeName(shell.name);
+      const before = this.proseHead;
+      // A shell block counts as a call when the reply opens with it, or when
+      // its fence label names the shell tool directly (the model is clearly
+      // invoking it, not showing an example in a document).
+      const opensWithIt =
+        before.trim().length < MAX_SHELL_PREAMBLE_CHARS &&
+        !before.includes("```") &&
+        !/^#{1,6}\s/m.test(before);
+      if (sameAsShellTool && (opensWithIt || Boolean(name))) {
+        return { name: shell.name, language, openMarker: "", shell: true };
+      }
+    }
     if (name) {
-      const spec = this.fenced?.specs.get(name);
       return {
         name,
         language,
         openMarker: "",
         shell: false,
-        ...(spec ? {} : {}),
       };
     }
-    const shell = this.fenced?.shell;
-    if (!shell || !SHELL_LANGUAGES.has(language.toLowerCase())) return undefined;
-    // A shell block counts as a call only when the reply opens with it: a
-    // document with headings or earlier code examples is not a command.
+    if (!shell || !isShellLanguage) return undefined;
     const before = this.proseHead;
     const opensWithIt =
       before.trim().length < MAX_SHELL_PREAMBLE_CHARS &&
@@ -835,19 +850,27 @@ export class ToolCallDecoder {
     }
     const spec = this.fenced?.specs.get(target.name);
     let input: Record<string, unknown> | null = null;
+    const trimmed = body.trim();
+    const shellSpec = this.fenced?.shell;
+    const looksLikeJson = trimmed.startsWith("{") && /^\{\s*"/.test(trimmed);
     if (!complete) {
-      if (target.shell && this.fenced?.shell) {
+      if (target.shell && shellSpec) {
         // Gemini's snapshot cleanup strips a trailing closing fence; a shell
-        // block that ends the reply is still a complete command.
-        input = shellInput(this.fenced.shell, body);
-      } else if (body.trim().startsWith("{")) {
+        // block that ends the reply is still a complete command. A JSON body
+        // must still parse as complete JSON, otherwise it is a cut-off call.
+        if (looksLikeJson && spec) {
+          input = jsonArguments(spec, body);
+        } else if (!looksLikeJson) {
+          input = shellInput(shellSpec, body);
+        }
+      } else if (trimmed.startsWith("{")) {
         // Without a closing fence, only accept a complete JSON object body.
         // Anything else is a cut-off call, not a bare string argument.
         if (spec) {
           input = jsonArguments(spec, body);
         } else {
           try {
-            const parsed: unknown = JSON.parse(body.trim());
+            const parsed: unknown = JSON.parse(trimmed);
             if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
               input = parsed as Record<string, unknown>;
             }
@@ -856,8 +879,10 @@ export class ToolCallDecoder {
           }
         }
       }
-    } else if (target.shell && this.fenced?.shell) {
-      input = shellInput(this.fenced.shell, body);
+    } else if (target.shell && shellSpec) {
+      // A shell fence may carry either JSON arguments or a raw command body.
+      if (looksLikeJson && spec) input = jsonArguments(spec, body);
+      if (!input) input = shellInput(shellSpec, body);
     } else if (spec) {
       input = parseFencedBody(spec, body);
     } else {

@@ -796,6 +796,43 @@ test("ToolCallDecoder accepts a raw bash fence body and key:value arguments", ()
   assert.deepEqual(keyValue.calls[0].input, { path: "src/index.ts" });
 });
 
+test("raw bash fence with an offered bash tool accepts a stripped closing fence", () => {
+  const tools = [
+    {
+      name: "bash",
+      description: "Run a shell command",
+      inputSchema: {
+        type: "object",
+        properties: { command: { type: "string" }, timeout: { type: "number" } },
+        required: ["command"],
+      },
+    },
+  ];
+  // Gemini strips the trailing closing fence from snapshots; the raw command
+  // body must still be treated as a shell call, not an incomplete call.
+  const unclosed = decoderWithCatalog(tools);
+  unclosed.decoder.push("```bash\npython3 - <<'PY'\nprint('read pdf')\nPY");
+  unclosed.decoder.finish();
+  assert.equal(unclosed.calls.length, 1);
+  assert.equal(unclosed.calls[0].name, "bash");
+  assert.equal(unclosed.calls[0].input.command, "python3 - <<'PY'\nprint('read pdf')\nPY");
+  assert.equal(unclosed.decoder.incompleteCall, null);
+
+  // A complete JSON body in a bash fence still parses as structured input.
+  const json = decoderWithCatalog(tools);
+  json.decoder.push('```bash\n{"command":"ls -la","timeout":5}\n```');
+  json.decoder.finish();
+  assert.equal(json.calls.length, 1);
+  assert.deepEqual(json.calls[0].input, { command: "ls -la", timeout: 5 });
+
+  // A cut-off JSON body must remain incomplete instead of running as a shell command.
+  const cut = decoderWithCatalog(tools);
+  cut.decoder.push('```bash\n{"command":"ls');
+  cut.decoder.finish();
+  assert.equal(cut.calls.length, 0);
+  assert.equal(cut.decoder.incompleteCall, "bash");
+});
+
 test("shell language aliases map to the terminal tool only when the reply opens with it", () => {
   const tool = {
     name: "run_in_terminal",
