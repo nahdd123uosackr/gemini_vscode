@@ -1,7 +1,7 @@
 {
   "name": "gemini-web-vscode",
   "displayName": "Gemini Web for VS Code (unofficial)",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Use your gemini.google.com session (Google AI Free / Pro / Ultra) as chat models in VS Code Copilot Chat. No API key needed. Unofficial; not affiliated with Google.",
   "publisher": "nahdd123uosackr",
   "license": "MIT",
@@ -98,6 +98,10 @@
       {
         "command": "geminiWeb.openWeb",
         "title": "Gemini Web: Open gemini.google.com"
+      },
+      {
+        "command": "geminiWeb.showLog",
+        "title": "Gemini Web: Show Debug Log"
       }
     ],
     "walkthroughs": [
@@ -152,6 +156,11 @@
           "type": "string",
           "default": "",
           "description": "Language sent to Gemini (e.g. en, ko). Empty uses the account language from the web session."
+        },
+        "geminiWeb.debug": {
+          "type": "boolean",
+          "default": false,
+          "description": "Write detailed request diagnostics (model, transport, prompt size, HTTP status, stream chunk counts, empty-response warnings) to the Gemini Web output channel. Open it with \"Gemini Web: Show Debug Log\". Never logs cookies, tokens, API keys, or prompt text."
         },
         "geminiWeb.maxTranscriptChars": {
           "type": "number",

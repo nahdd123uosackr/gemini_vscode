@@ -151,6 +151,46 @@ test("Gemini 4 web and API models are registered", () => {
   assert.equal(findApiModel("api-gemini-3.5-flash-lite").apiModel, "gemini-3.5-flash-lite");
 });
 
+test("streamGeminiWeb reports diagnostics via onLog, including empty streams", async () => {
+  const logs = [];
+  const body =
+    ")]}'\n" +
+    frame([part([candidate("", "", true)])]) +
+    frame([part([candidate("Hello", "", true)])]);
+  const fetchFn = async () =>
+    new Response(body, { status: 200, headers: { "Content-Type": "text/plain" } });
+  const result = await streamGeminiWeb({
+    fetchFn,
+    cookies: { "__Secure-1PSID": "x" },
+    tokens: { at: "AT", bl: "BL", hl: "en" },
+    model: findWebModel("gemini-3-pro"),
+    prompt: "hi",
+    callbacks: { onLog: (m) => logs.push(m) },
+  });
+  assert.equal(result.text, "Hello");
+  assert.ok(logs.some((m) => m.includes("HTTP 200")), logs.join("\n"));
+  assert.ok(logs.some((m) => m.includes("text=5 chars")), logs.join("\n"));
+  assert.ok(!logs.some((m) => m.includes("EMPTY")), logs.join("\n"));
+
+  const emptyLogs = [];
+  const emptyBody = ")]}'\n" + frame([part([candidate("", "", true)])]);
+  const emptyFetch = async () =>
+    new Response(emptyBody, { status: 200, headers: { "Content-Type": "text/plain" } });
+  const empty = await streamGeminiWeb({
+    fetchFn: emptyFetch,
+    cookies: { "__Secure-1PSID": "x" },
+    tokens: { at: "AT", bl: "BL", hl: "en" },
+    model: findWebModel("gemini-3-pro"),
+    prompt: "hi",
+    callbacks: { onLog: (m) => emptyLogs.push(m) },
+  });
+  assert.equal(empty.text, "");
+  assert.ok(
+    emptyLogs.some((m) => m.includes("EMPTY")),
+    emptyLogs.join("\n"),
+  );
+});
+
 test("FrameParser handles split chunks and the anti-XSSI prefix", () => {
   const parser = new FrameParser();
   const body = ")]}'\n" + frame([part([candidate("Hel")])]) + frame([part([candidate("Hello")])]);

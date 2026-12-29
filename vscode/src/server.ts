@@ -1,5 +1,6 @@
 import * as http from "node:http";
 import { WebSocketServer, type WebSocket } from "ws";
+import * as vscode from "vscode";
 import {
   DEFAULT_PORT,
   hasSessionCookie,
@@ -29,7 +30,7 @@ interface RelayJob {
 
 const JOB_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_BODY_BYTES = 64 * 1024;
-const SERVER_VERSION = "0.5.0";
+const SERVER_VERSION = "0.6.0";
 
 /**
  * Origins allowed to talk to the loopback server. A web page cannot forge a
@@ -90,6 +91,11 @@ export class LocalServer {
     throw new Error("Gemini Web: no free loopback port for the local server.");
   }
 
+  private debugLog(message: string): void {
+    const debug = vscode.workspace.getConfiguration("geminiWeb").get<boolean>("debug", false);
+    if (debug) this.log(message);
+  }
+
   runRelayJob(input: {
     prompt: string;
     model: WebModelDef;
@@ -124,12 +130,22 @@ export class LocalServer {
       ...(input.hl ? { hl: input.hl } : {}),
     });
     const server = this;
+    server.debugLog(
+      `relay job ${jobId.slice(0, 8)}: model=${input.model.id} prompt=${input.prompt.length} chars`,
+    );
+    const startedAt = Date.now();
     return {
       async *[Symbol.asyncIterator](): AsyncGenerator<RelayChunk> {
+        let chunks = 0;
+        let textChars = 0;
+        let thoughtsChars = 0;
         try {
           for (;;) {
             const next = job.queue.shift();
             if (next) {
+              chunks += 1;
+              textChars += next.text?.length ?? 0;
+              thoughtsChars += next.thoughts?.length ?? 0;
               yield next;
               continue;
             }
@@ -141,6 +157,11 @@ export class LocalServer {
             await new Promise<void>((resolve) => job.waiters.push(resolve));
           }
         } finally {
+          server.debugLog(
+            `relay job ${jobId.slice(0, 8)} done in ${Date.now() - startedAt}ms: ` +
+              `chunks=${chunks} text=${textChars} chars, thoughts=${thoughtsChars} chars` +
+              `${job.error ? ` error="${job.error}"` : ""}${job.cancelled ? " cancelled" : ""}`,
+          );
           input.signal?.removeEventListener("abort", onAbort);
           server.cleanupJob(job);
         }

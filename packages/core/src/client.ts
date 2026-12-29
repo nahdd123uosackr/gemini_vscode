@@ -1,4 +1,4 @@
-import type { ApiModelDef, WebModelDef } from "./models.js";
+import { MODEL_HEADER_KEY, type ApiModelDef, type WebModelDef } from "./models.js";
 import {
   deltaFromSnapshot,
   extractEvents,
@@ -6,11 +6,7 @@ import {
   type StreamEvent,
 } from "./parse.js";
 import { toApiContents, type ChatMessageLike } from "./prompt.js";
-import {
-  buildGenerateRequest,
-  INIT_URL,
-  randomUuid,
-} from "./request.js";
+import { buildGenerateRequest, INIT_URL, randomUuid } from "./request.js";
 import {
   buildCookieHeader,
   extractInitTokens,
@@ -54,6 +50,8 @@ export interface StreamCallbacks {
   onText?: (delta: string) => void;
   onThoughts?: (delta: string) => void;
   signal?: AbortSignal;
+  /** Diagnostics line (status, frame counts, empty-stream warnings). Never carries secrets or prompt text. */
+  onLog?: (message: string) => void;
 }
 
 export interface StreamResult {
@@ -125,6 +123,7 @@ function handleEvent(
   callbacks: StreamCallbacks,
 ): void {
   if (event.errorCode) {
+    callbacks.onLog?.(`Gemini error code ${event.errorCode} in stream`);
     throw new GeminiWebError(messageForErrorCode(event.errorCode), {
       code: event.errorCode,
     });
@@ -175,6 +174,12 @@ export async function streamGeminiWeb(input: WebGenerateInput): Promise<StreamRe
     reqId: Math.floor(Math.random() * 1_000_000),
   });
   const cookieHeader = buildCookieHeader(input.cookies);
+  const onLog = input.callbacks?.onLog;
+  onLog?.(
+    `web[${input.model.id}] request: prompt=${input.prompt.length} chars, ` +
+      `mode=${input.model.modelNumber}, header=${req.headers[MODEL_HEADER_KEY] ? "set" : "none"}`, 
+  );
+  const startedAt = Date.now();
   const response = await fetchFn(req.url, {
     method: "POST",
     headers: {
@@ -200,19 +205,43 @@ export async function streamGeminiWeb(input: WebGenerateInput): Promise<StreamRe
   if (!response.body) {
     throw new GeminiWebError("Gemini web request returned an empty body.");
   }
+  onLog?.(`web[${input.model.id}] HTTP ${response.status}`);
   const acc = newAccumulator();
   const parser = new FrameParser();
   const decoder = new TextDecoder();
   const reader = response.body.getReader();
   const callbacks = input.callbacks ?? {};
+  const stats = { chunks: 0, events: 0, candidates: 0, emptyCandidates: 0, final: false };
+  const consume = (parts: unknown[]): void => {
+    for (const event of extractEvents(parts)) {
+      stats.events += 1;
+      stats.candidates += event.candidates.length;
+      if (event.final) stats.final = true;
+      for (const candidate of event.candidates) {
+        if (!candidate.text && !candidate.thoughts) stats.emptyCandidates += 1;
+      }
+      handleEvent(event, acc, callbacks);
+    }
+  };
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    const parts = parser.feed(decoder.decode(value, { stream: true }));
-    for (const event of extractEvents(parts)) handleEvent(event, acc, callbacks);
+    stats.chunks += 1;
+    consume(parser.feed(decoder.decode(value, { stream: true })));
   }
-  const tail = parser.feed(decoder.decode());
-  for (const event of extractEvents(tail)) handleEvent(event, acc, callbacks);
+  consume(parser.feed(decoder.decode()));
+  onLog?.(
+    `web[${input.model.id}] stream done in ${Date.now() - startedAt}ms: ` +
+      `chunks=${stats.chunks} events=${stats.events} candidates=${stats.candidates} ` +
+      `emptyCandidates=${stats.emptyCandidates} final=${stats.final} ` +
+      `text=${acc.text.length} chars, thoughts=${acc.thoughts.length} chars`,
+  );
+  if (!acc.text && !acc.thoughts) {
+    onLog?.(
+      `web[${input.model.id}] EMPTY stream (no text/thoughts in ${stats.candidates} candidate(s)): ` +
+        "likely free-tier quota for this model, prompt over context, or an upstream empty reply",
+    );
+  }
   return { cid: acc.cid, rid: acc.rid, text: acc.text, thoughts: acc.thoughts, tokens };
 }
 
@@ -248,6 +277,12 @@ export async function streamGeminiApi(input: ApiGenerateInput): Promise<string> 
   const url =
     `https://generativelanguage.googleapis.com/v1beta/models/${input.model.apiModel}` +
     `:streamGenerateContent?alt=sse&key=${encodeURIComponent(input.apiKey)}`;
+  const onLog = input.callbacks?.onLog;
+  onLog?.(
+    `api[${input.model.apiModel}] request: contents=${contents.length} turn(s), ` +
+      `system=${systemText.length} chars`,
+  );
+  const startedAt = Date.now();
   const response = await fetchFn(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -257,6 +292,7 @@ export async function streamGeminiApi(input: ApiGenerateInput): Promise<string> 
     }),
     signal: input.callbacks?.signal,
   });
+  onLog?.(`api[${input.model.apiModel}] HTTP ${response.status}`);
   if (!response.ok) {
     throw new GeminiWebError(
       `Gemini API request failed (HTTP ${response.status}): ${await response.text().catch(() => "")}`,
@@ -283,5 +319,9 @@ export async function streamGeminiApi(input: ApiGenerateInput): Promise<string> 
       newline = buffered.indexOf("\n");
     }
   }
+  onLog?.(
+    `api[${input.model.apiModel}] stream done in ${Date.now() - startedAt}ms: text=${full.length} chars`,
+  );
+  if (!full) onLog?.(`api[${input.model.apiModel}] EMPTY stream (no text deltas)`);
   return full;
 }

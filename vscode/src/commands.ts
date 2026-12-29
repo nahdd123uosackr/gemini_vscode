@@ -13,6 +13,7 @@ export interface CommandContext {
   store: SessionStore;
   server: LocalServer;
   log: (message: string) => void;
+  showLog: () => void;
 }
 
 /** Open the sign-in page; the browser extension syncs the session automatically. */
@@ -121,6 +122,12 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
   disposables.push(
     vscode.commands.registerCommand("geminiWeb.testConnection", async () => {
       await testConnection(ctx);
+    }),
+  );
+
+  disposables.push(
+    vscode.commands.registerCommand("geminiWeb.showLog", async () => {
+      ctx.showLog();
     }),
   );
 

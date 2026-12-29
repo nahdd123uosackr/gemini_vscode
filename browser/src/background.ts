@@ -197,6 +197,11 @@ async function runGenerate(input: {
     let lastThoughts = "";
     let cid = "";
     let rid = "";
+    let chunkCount = 0;
+    const startedAt = Date.now();
+    console.log(
+      `[gemini-web] relay job ${jobId.slice(0, 8)}: model=${input.model.id} prompt=${input.prompt.length} chars (HTTP ${response.status})`,
+    );
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
@@ -211,6 +216,7 @@ async function runGenerate(input: {
         lastText = textDelta.full;
         lastThoughts = thoughtsDelta.full;
         if (textDelta.delta || thoughtsDelta.delta) {
+          chunkCount += 1;
           send({
             type: "chunk",
             jobId,
@@ -220,10 +226,21 @@ async function runGenerate(input: {
         }
       }
     }
+    console.log(
+      `[gemini-web] relay job ${jobId.slice(0, 8)} done in ${Date.now() - startedAt}ms: ` +
+        `chunks=${chunkCount} text=${lastText.length} chars, thoughts=${lastThoughts.length} chars`,
+    );
+    if (!lastText && !lastThoughts) {
+      console.warn(
+        `[gemini-web] relay job ${jobId.slice(0, 8)} EMPTY: upstream returned no text/thoughts ` +
+          "(free-tier quota, context overflow, or model downgrade)",
+      );
+    }
     send({ type: "done", jobId, cid: cid || undefined, rid: rid || undefined });
   } catch (error) {
     if (input.signal.aborted) return;
     const message = error instanceof Error ? error.message : String(error);
+    console.error(`[gemini-web] relay job ${jobId.slice(0, 8)} failed: ${message}`);
     send({ type: "error", jobId, message });
   } finally {
     activeJobs.delete(jobId);

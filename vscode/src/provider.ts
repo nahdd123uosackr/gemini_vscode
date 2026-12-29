@@ -25,6 +25,10 @@ export function getTransport(): Transport {
     .get<Transport>("transport", "auto");
 }
 
+export function isDebug(): boolean {
+  return vscode.workspace.getConfiguration("geminiWeb").get<boolean>("debug", false);
+}
+
 export function getHl(): string | undefined {
   const hl = vscode.workspace
     .getConfiguration("geminiWeb")
@@ -125,6 +129,16 @@ export class GeminiChatProvider
     const abort = new AbortController();
     const cancellation = token.onCancellationRequested(() => abort.abort());
 
+    const debug = isDebug();
+    const debugLog = (message: string): void => {
+      if (debug) this.log(message);
+    };
+    let textChars = 0;
+    let thoughtsChars = 0;
+    let chunkCount = 0;
+    const startedAt = Date.now();
+    debugLog(`chat request: model=${model.id} messages=${messages.length}`);
+
     // Thoughts are buffered and emitted as a collapsible block before the
     // first text delta, so reasoning never pollutes the answer body.
     let thoughts = "";
@@ -140,22 +154,45 @@ export class GeminiChatProvider
     };
     const callbacks = {
       onText: (delta: string) => {
+        textChars += delta.length;
+        chunkCount += 1;
         emitThoughts();
         progress.report(new vscode.LanguageModelTextPart(delta));
       },
       onThoughts: (delta: string) => {
+        thoughtsChars += delta.length;
         thoughts += delta;
       },
+      onLog: (message: string) => debugLog(message),
       signal: abort.signal,
     };
 
     try {
       await this.dispatch(model, messages, callbacks);
       emitThoughts();
+      debugLog(
+        `chat done: model=${model.id} in ${Date.now() - startedAt}ms ` +
+          `text=${textChars} chars, thoughts=${thoughtsChars} chars, chunks=${chunkCount}`,
+      );
+      if (textChars === 0 && thoughtsChars === 0) {
+        // Completing with no parts makes VS Code show a generic empty-response
+        // error; surface the likely cause instead (and it is in the log above).
+        this.log(
+          `Chat request for ${model.id} returned an empty response ` +
+            `(transport=${this.lastTransport}, prompt=${this.lastPromptChars} chars). ` +
+            "Likely free-tier quota for this model or a prompt over the context window.",
+        );
+        throw new Error(
+          `Gemini returned an empty response for “${model.name}”. ` +
+            "The web session may have hit the free-tier limit for this model, or the prompt exceeded its context window. " +
+            "Try Gemini Auto or Gemini Helium, start a new chat, or shorten the prompt. " +
+            "Details: run “Gemini Web: Show Debug Log” (enable geminiWeb.debug) and retry.",
+        );
+      }
     } catch (error) {
       if (abort.signal.aborted) return;
       const message = error instanceof Error ? error.message : String(error);
-      this.log(`Chat request failed: ${message}`);
+      this.log(`Chat request failed (model=${model.id}): ${message}`);
       throw error instanceof Error ? error : new Error(message);
     } finally {
       cancellation.dispose();
@@ -178,18 +215,27 @@ export class GeminiChatProvider
     this.emitter.dispose();
   }
 
+  private lastTransport = "-";
+  private lastPromptChars = 0;
+
   private async dispatch(
     model: vscode.LanguageModelChatInformation,
     messages: readonly vscode.LanguageModelChatRequestMessage[],
     callbacks: {
       onText: (delta: string) => void;
       onThoughts: (delta: string) => void;
+      onLog?: (message: string) => void;
       signal: AbortSignal;
     },
   ): Promise<void> {
     const chatMessages = toChatMessages(messages);
     const apiModel = findApiModel(model.id);
     if (apiModel) {
+      this.lastTransport = "api";
+      this.lastPromptChars = chatMessages.reduce((sum, m) => sum + m.text.length, 0);
+      callbacks.onLog?.(
+        `dispatch: transport=api model=${apiModel.id} messageChars=${this.lastPromptChars}`,
+      );
       const apiKey = await this.store.getApiKey();
       if (!apiKey) {
         throw new Error("No Gemini API key stored. Run “Gemini Web: Set Gemini API Key”.");
@@ -206,8 +252,16 @@ export class GeminiChatProvider
       .getConfiguration("geminiWeb")
       .get<number>("maxTranscriptChars", 120_000);
     const prompt = flattenTranscript(chatMessages, maxChars);
+    this.lastPromptChars = prompt.length;
     const hl = getHl();
     const transport = getTransport();
+    this.lastTransport =
+      transport === "relay" || (transport === "auto" && this.server.relayConnected)
+        ? "relay"
+        : "direct";
+    callbacks.onLog?.(
+      `dispatch: transport=${this.lastTransport} model=${webModel.id} prompt=${prompt.length} chars`,
+    );
 
     if (transport === "relay" || (transport === "auto" && this.server.relayConnected)) {
       for await (const chunk of await this.server.runRelayJob({

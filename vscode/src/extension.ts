@@ -8,12 +8,13 @@ import { SessionStore } from "./store.js";
 export function activate(context: vscode.ExtensionContext): void {
   const output = vscode.window.createOutputChannel("Gemini Web");
   const log = (message: string): void => {
-    output.appendLine(message);
+    const time = new Date().toLocaleTimeString("en-GB", { hour12: false });
+    output.appendLine(`[${time}] ${message}`);
   };
 
   const store = new SessionStore(context.secrets);
   const server = new LocalServer(store, log);
-  const commandCtx = { store, server, log };
+  const commandCtx = { store, server, log, showLog: () => output.show(true) };
   const provider = new GeminiChatProvider(store, server, log);
 
   const auth = new GeminiAuthProvider(store, () => openSignInPage(commandCtx));

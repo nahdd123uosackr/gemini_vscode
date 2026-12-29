@@ -89,7 +89,7 @@ AI Studio API 키(`Gemini Web: Set Gemini API Key`)를 넣으면 공식 API 모�
 - 쿠키·API 키는 VS Code SecretStorage에만 저장됩니다. 설정 파일이나 로그에 쓰지 않습니다.
 - **Gemini Web: Sign Out**을 실행하면 저장된 세션 정보가 모두 삭제됩니다.
 
-## 한계 (v0.5)
+## 한계 (v0.6)
 
 - 이미지 입력은 아직 미지원입니다 (웹 업로드 프로토콜이 별도라 첨부는 플레이스홀더로 표시).
 - 웹 모델은 텍스트 전용이라 에이전트 도구 호출(`toolCalling`)을 선언하지 않습니다.
