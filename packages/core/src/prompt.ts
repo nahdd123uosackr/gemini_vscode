@@ -1,7 +1,10 @@
 // VS Code chat sends the full history on every request, while the Gemini web
 // protocol takes a single prompt. `flattenTranscript` therefore renders the
-// history as a plain transcript (with a hard cap), and `toApiContents` builds
-// the structured payload for the official API-key transport.
+// history as a plain transcript with a structured budget (following M365's
+// transcript.ts): the current user request is pinned, recent tool results are
+// kept large, older ones are shortened, duplicate results become pointers, and
+// old turns are dropped with one omission marker. `toApiContents` builds the
+// structured payload for the official API-key transport.
 
 import { normalizeFileLinks } from "./paths.js";
 
@@ -14,15 +17,47 @@ export interface ChatMessageLike {
   toolCalls?: readonly { name: string; input: unknown }[];
   /** Tool results VS Code fed back after those calls. */
   toolResults?: readonly { name: string; text: string }[];
+  /** Framework-added reminder/note, rendered near the end without becoming the request. */
+  synthetic?: boolean;
 }
 
-function toolCallLine(call: { name: string; input: unknown }): string {
-  let json = "{}";
+interface TranscriptLimits {
+  maxContextChars: number;
+  maxMessageChars: number;
+  maxRequestChars: number;
+  maxToolResultChars: number;
+  fullToolResults: number;
+  maxOldToolResultChars: number;
+  maxToolCallInputChars: number;
+}
+
+const FULL_TOOL_RESULTS = 2;
+
+function limitsFor(maxChars: number): TranscriptLimits {
+  return {
+    maxContextChars: maxChars,
+    maxMessageChars: Math.max(200, Math.min(12_000, Math.floor(maxChars * 0.5))),
+    maxRequestChars: Math.max(300, Math.min(24_000, Math.floor(maxChars * 0.6))),
+    maxToolResultChars: Math.max(160, Math.min(12_000, Math.floor(maxChars * 0.25))),
+    fullToolResults: FULL_TOOL_RESULTS,
+    maxOldToolResultChars: Math.max(80, Math.min(1_500, Math.floor(maxChars * 0.1))),
+    maxToolCallInputChars: Math.max(80, Math.min(4_000, Math.floor(maxChars * 0.15))),
+  };
+}
+
+function toolCallJson(input: unknown): string {
   try {
-    json = JSON.stringify(call.input ?? {});
+    return JSON.stringify(input ?? {});
   } catch {
-    json = "{}";
+    return "{}";
   }
+}
+
+function toolCallLine(
+  call: { name: string; input: unknown },
+  maxChars: number,
+): string {
+  const json = trimForContext(toolCallJson(call.input), maxChars);
   return `Tool call: \`\`\`${call.name}\n${json}\n\`\`\``;
 }
 
@@ -42,16 +77,178 @@ function renderTurnText(message: ChatMessageLike): string {
   // Markdown links to file:// URIs; send plain decoded paths instead.
   const text = message.role === "user" ? normalizeFileLinks(message.text) : message.text;
   if (text.trim()) sections.push(text.trim());
-  for (const call of message.toolCalls ?? []) sections.push(toolCallLine(call));
+  for (const call of message.toolCalls ?? []) sections.push(toolCallLine(call, 4_000));
   for (const result of message.toolResults ?? []) sections.push(toolResultBlock(result));
   return sections.join("\n\n");
 }
 
-const ROLE_LABEL: Record<ChatRole, string> = {
-  system: "System",
-  user: "User",
-  assistant: "Assistant",
-};
+const EARLIER_TURNS_OMITTED = "[Earlier conversation omitted]";
+const SAME_RESULT_BELOW = "[Same result as a later call below]";
+const CONTINUE_HEADER = "Continue this conversation. Answer the last user message:";
+
+interface ResultBudget {
+  maxChars: number;
+  duplicate: boolean;
+  older: boolean;
+}
+
+function toolResultBudgets(
+  results: readonly { name: string; text: string }[],
+  limits: TranscriptLimits,
+): ResultBudget[] {
+  const seen = new Set<string>();
+  const budgets: ResultBudget[] = [];
+  for (let index = results.length - 1, rank = 0; index >= 0; index -= 1, rank += 1) {
+    const result = results[index]!;
+    const key = `${result.name}\0${result.text}`;
+    const duplicate = seen.has(key);
+    seen.add(key);
+    const older = rank >= limits.fullToolResults;
+    budgets[index] = {
+      maxChars: older ? limits.maxOldToolResultChars : limits.maxToolResultChars,
+      duplicate,
+      older,
+    };
+  }
+  return budgets;
+}
+
+function condenseToolResult(text: string, budget: ResultBudget): string {
+  if (budget.duplicate) return SAME_RESULT_BELOW;
+  if (text.length <= budget.maxChars) return text;
+  if (!budget.older) return trimForContext(text, budget.maxChars);
+  const kept = text.slice(0, budget.maxChars).trimEnd();
+  return `${kept}\n[older result shortened: ${text.length - budget.maxChars} more characters; call the tool again if you need them]`;
+}
+
+/** Head and tail of `value` within `maxChars`, with a note of what was cut in between. */
+export function trimForContext(value: string, maxChars: number): string {
+  if (value.length <= maxChars) return value;
+  if (maxChars <= 0) return "";
+  if (maxChars < 200) return value.slice(-maxChars);
+  const headLength = Math.floor(maxChars * 0.65);
+  const tailLength = maxChars - headLength - 72;
+  const omitted = value.length - headLength - tailLength;
+  return `${value.slice(0, headLength)}\n\n[... ${omitted} characters omitted ...]\n\n${value.slice(-tailLength)}`;
+}
+
+interface TranscriptBlock {
+  index: number;
+  text: string;
+}
+
+function findLastIndex<T>(items: readonly T[], predicate: (item: T) => boolean): number {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    if (predicate(items[index]!)) return index;
+  }
+  return -1;
+}
+
+function renderTranscript(
+  messages: readonly ChatMessageLike[],
+  limits: TranscriptLimits,
+  bodyBudget: number,
+  reminder: string,
+): string {
+  const pinned = findLastIndex(
+    messages,
+    (message) => message.role === "user" && message.text.trim() !== "",
+  );
+  const results = messages.flatMap((message) => message.toolResults ?? []);
+  const budgets = toolResultBudgets(
+    results.map((result) => ({ name: result.name, text: result.text })),
+    limits,
+  );
+  let resultIndex = 0;
+  const blocks: TranscriptBlock[] = [];
+  for (const [index, message] of messages.entries()) {
+    const sections: string[] = [];
+    const text = message.role === "user" ? normalizeFileLinks(message.text) : message.text;
+    if (text.trim()) sections.push(text.trim());
+    for (const call of message.toolCalls ?? []) {
+      sections.push(toolCallLine(call, limits.maxToolCallInputChars));
+    }
+    for (const result of message.toolResults ?? []) {
+      const budget = budgets[resultIndex]!;
+      resultIndex += 1;
+      sections.push(
+        toolResultBlock({
+          name: result.name,
+          text: condenseToolResult(result.text, budget),
+        }),
+      );
+    }
+    let rendered = sections.join("\n\n").trim();
+    if (!rendered) continue;
+    const isRequest = index === pinned || index === messages.length - 1;
+    rendered = trimForContext(
+      rendered,
+      isRequest ? limits.maxRequestChars : limits.maxMessageChars,
+    );
+    const label =
+      message.role === "assistant"
+        ? "Assistant"
+        : index === pinned && pinned < messages.length - 1
+          ? "User (current request)"
+          : !message.text.trim() && message.toolResults?.length && !message.toolCalls?.length
+            ? "Tool results"
+            : "User";
+    blocks.push({ index, text: `${label}: ${rendered}` });
+  }
+  if (blocks.length === 0) return reminder ? reminder : "";
+  const fixed =
+    CONTINUE_HEADER.length +
+    4 +
+    (reminder ? reminder.length + 4 : 0) +
+    "\n\nAssistant:".length +
+    EARLIER_TURNS_OMITTED.length +
+    2;
+  const blockBudget = Math.max(200, bodyBudget - fixed);
+  const selected = selectWithinBudget(blocks, pinned, blockBudget);
+  const parts = [`${CONTINUE_HEADER}\n\n${selected}`];
+  if (reminder) parts.push(reminder);
+  parts.push("Assistant:");
+  return parts.join("\n\n");
+}
+
+/**
+ * Which blocks fit: the pinned request always; then what came after it
+ * (the steps of the task at hand), newest first; then the older
+ * conversation, newest first. A gap left by dropped blocks gets one note.
+ */
+function selectWithinBudget(
+  blocks: readonly TranscriptBlock[],
+  pinned: number,
+  maxChars: number,
+): string {
+  const kept = new Map<number, string>();
+  const request = blocks.find((block) => block.index === pinned);
+  if (request) {
+    const pinnedText =
+      request.text.length > maxChars ? trimForContext(request.text, maxChars) : request.text;
+    kept.set(request.index, pinnedText);
+  }
+  let remaining = maxChars - (kept.get(pinned)?.length ?? 0);
+  const after = blocks.filter((block) => block.index > pinned).reverse();
+  const before = blocks.filter((block) => block.index < pinned).reverse();
+  for (const block of [...after, ...before]) {
+    if (remaining <= 0) break;
+    if (block.text.length <= remaining) {
+      kept.set(block.index, block.text);
+      remaining -= block.text.length;
+    } else {
+      if (remaining >= 200) kept.set(block.index, trimForContext(block.text, remaining));
+      remaining = 0;
+    }
+  }
+  const out: string[] = [];
+  for (const block of blocks) {
+    const text = kept.get(block.index);
+    if (text !== undefined) out.push(text);
+    else if (out.at(-1) !== EARLIER_TURNS_OMITTED) out.push(EARLIER_TURNS_OMITTED);
+  }
+  return out.join("\n\n");
+}
 
 /**
  * Render messages as one prompt for the web transport. A single user message
@@ -67,48 +264,50 @@ export function flattenTranscript(
     .map((m) => m.text.trim())
     .join("\n\n");
   const systemBlock = system ? `System instructions:\n${system}\n\n` : "";
-  const turns = messages.filter((m) => m.role !== "system" && messageHasContent(m));
+  const reminder = messages
+    .filter((m) => m.synthetic && m.text.trim())
+    .map((m) => m.text.trim())
+    .join("\n\n");
+  const turns = messages.filter(
+    (m) => m.role !== "system" && !m.synthetic && messageHasContent(m),
+  );
 
-  let body: string;
   if (turns.length <= 1) {
-    body = turns[0] ? renderTurnText(turns[0]) : "";
-  } else {
-    const lines: string[] = [
-      "Continue this conversation. Answer the last user message:",
-      "",
-    ];
-    for (const turn of turns) {
-      lines.push(`${ROLE_LABEL[turn.role]}: ${renderTurnText(turn)}`, "");
-    }
-    lines.push("Assistant:");
-    body = lines.join("\n");
+    let body = turns[0] ? renderTurnText(turns[0]) : "";
+    if (reminder) body = body ? `${body}\n\n${reminder}` : reminder;
+    return clampPrompt(systemBlock, body, maxChars);
   }
+
+  // The structured renderer keeps the current request and newest steps within
+  // a body budget; leave room for the system block that clampPrompt will keep.
+  const systemReserve = systemBlock.length
+    ? Math.min(systemBlock.length, Math.floor(maxChars / 2))
+    : 0;
+  const bodyBudget = Math.max(240, maxChars - systemReserve - EARLIER_TURNS_OMITTED.length - 4);
+  const body = renderTranscript(turns, limitsFor(maxChars), bodyBudget, reminder);
   return clampPrompt(systemBlock, body, maxChars);
 }
 
-const OMITTED_NOTE = "[Earlier conversation omitted]\n";
-
 /**
  * Keep the system/tool protocol at the head and the newest turns at the tail.
- * Slicing the whole prompt from the tail would drop the system block first,
- * leaving the model without its tool instructions on long chats.
+ * The structured pass normally already fits; this is the final safety clamp.
  */
 function clampPrompt(systemBlock: string, body: string, maxChars: number): string {
   if (systemBlock.length + body.length <= maxChars) return systemBlock + body;
   const reserveSystem = Math.min(systemBlock.length, Math.floor(maxChars / 2));
   const bodyBudget = Math.min(
     body.length,
-    Math.max(maxChars - reserveSystem - OMITTED_NOTE.length, Math.floor(maxChars / 3)),
+    Math.max(maxChars - reserveSystem - EARLIER_TURNS_OMITTED.length, Math.floor(maxChars / 3)),
   );
-  const systemBudget = Math.max(0, maxChars - bodyBudget - OMITTED_NOTE.length);
+  const systemBudget = Math.max(0, maxChars - bodyBudget - EARLIER_TURNS_OMITTED.length);
   let system = systemBlock;
   if (system.length > systemBudget) {
     system =
       systemBudget > 40 ? `${system.slice(0, systemBudget - 24)}\n… (truncated)\n\n` : "";
   }
-  const room = Math.max(0, maxChars - system.length - OMITTED_NOTE.length);
+  const room = Math.max(0, maxChars - system.length - EARLIER_TURNS_OMITTED.length);
   const kept = body.slice(-room);
-  const omitted = kept.length < body.length ? OMITTED_NOTE : "";
+  const omitted = kept.length < body.length ? EARLIER_TURNS_OMITTED : "";
   return `${system}${omitted}${kept}`;
 }
 

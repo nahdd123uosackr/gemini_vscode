@@ -12,15 +12,20 @@ import {
   findWebModel,
   flattenTranscript,
   GeminiWebError,
+  incompleteCallNotice,
+  INCOMPLETE_CALL_RETRY_NOTE,
   isTransientRelayFailure,
   repairToolCallPaths,
   streamGeminiApi,
   streamGeminiWeb,
   ToolCallDecoder,
+  toolForceNote,
+  toolFreeProblem,
   WEB_MODELS,
   type ChatMessageLike,
   type SessionCookies,
   type ToolCatalog,
+  type ToolFreeProblem,
 } from "@gemini-vscode/core";
 import type { LocalServer } from "./server.js";
 import type { SessionStore } from "./store.js";
@@ -260,76 +265,138 @@ export class GeminiChatProvider
       chunkCount += 1;
       progress.report(new vscode.LanguageModelTextPart(text));
     };
-    const emitText = (delta: string): void => {
-      if (!delta) return;
-      textChars += delta.length;
-      responseText += delta;
-      closeThinking();
-      pendingText += delta;
-    };
-    const toolDecoder = new ToolCallDecoder(
-      catalog.callable,
-      emitText,
-      (call) => {
-        toolCallEmitted = true;
-        closeThinking();
-        const repaired = repairToolCallPaths(call.input, pathCandidates);
-        if (repaired.repairs.length > 0) {
-          for (const repair of repaired.repairs) {
-            debugLog(`tool path repaired (${repair.field}): ${repair.before} -> ${repair.after}`);
-          }
-          call.input = repaired.input;
-        }
-        debugLog(`tool call: ${call.name} ${JSON.stringify(call.input).slice(0, 200)}`);
-        this.log(`Tool call requested: ${call.name}`);
-        flushText();
-        progress.report(
-          new vscode.LanguageModelToolCallPart(randomUUID(), call.name, call.input),
-        );
-        turnAbort.abort();
-      },
-    );
-    const callbacks = {
-      onText: (delta: string) => toolDecoder.push(delta),
-      onThoughts: (delta: string) => {
-        thoughtsChars += delta.length;
-        if (ThinkingPart) {
-          thinkingOpen = true;
-          progress.report(new ThinkingPart(delta));
-        }
-      },
-      onLog: (message: string) => debugLog(message),
-      signal: turnAbort.signal,
-    };
+    const toolsOffered = catalog.callable.size > 0;
+    const toolsRan = chatMessages.some((message) => (message.toolResults?.length ?? 0) > 0);
+    let finalProblem: ToolFreeProblem | null = null;
+    let finalIncomplete: string | null = null;
+    let forceNote = "";
 
     let outcome: TurnOutcome | undefined;
     try {
-      outcome = await runGeminiTurn(
-        { store: this.store, server: this.server },
-        model.id,
-        chatMessages,
-        callbacks,
-        toolContext,
-      );
-      toolDecoder.finish();
-      closeThinking();
-      flushText();
-      // Autopilot mode expects an explicit task_complete call; if the model
-      // answered in plain text instead, emit it in the same round so VS Code
-      // does not nudge into a new round and hide the final answer as an
-      // intermediate response.
-      if (!toolCallEmitted && textChars > 0 && catalog.callable.has("task_complete")) {
-        toolCallEmitted = true;
-        const summary = taskCompleteSummary(responseText);
-        debugLog(`task_complete: ${summary}`);
-        progress.report(
-          new vscode.LanguageModelToolCallPart(randomUUID(), "task_complete", { summary }),
+      // One forced retry when the model only announced a plan / gave up /
+      // claimed fake work, or when its tool block was cut off. The first
+      // attempt's prose stays buffered and is discarded unseen on retry.
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        textChars = 0;
+        responseText = "";
+        chunkCount = 0;
+        pendingText = "";
+        toolCallEmitted = false;
+        finalProblem = null;
+        finalIncomplete = null;
+
+        const attemptDecoder = new ToolCallDecoder(
+          catalog.callable,
+          (delta) => {
+            if (!delta) return;
+            textChars += delta.length;
+            responseText += delta;
+            closeThinking();
+            pendingText += delta;
+          },
+          (call) => {
+            toolCallEmitted = true;
+            closeThinking();
+            const repaired = repairToolCallPaths(call.input, pathCandidates);
+            if (repaired.repairs.length > 0) {
+              for (const repair of repaired.repairs) {
+                debugLog(
+                  `tool path repaired (${repair.field}): ${repair.before} -> ${repair.after}`,
+                );
+              }
+              call.input = repaired.input;
+            }
+            debugLog(`tool call: ${call.name} ${JSON.stringify(call.input).slice(0, 200)}`);
+            this.log(`Tool call requested: ${call.name}`);
+            flushText();
+            progress.report(
+              new vscode.LanguageModelToolCallPart(randomUUID(), call.name, call.input),
+            );
+            turnAbort.abort();
+          },
+          catalog.fenced,
         );
+        const callbacks = {
+          onText: (delta: string) => attemptDecoder.push(delta),
+          onThoughts: (delta: string) => {
+            thoughtsChars += delta.length;
+            if (ThinkingPart) {
+              thinkingOpen = true;
+              progress.report(new ThinkingPart(delta));
+            }
+          },
+          onLog: (message: string) => debugLog(message),
+          signal: turnAbort.signal,
+        };
+        const context: TurnToolContext | undefined = toolContext
+          ? { ...toolContext, forceNote }
+          : undefined;
+        outcome = await runGeminiTurn(
+          { store: this.store, server: this.server },
+          model.id,
+          chatMessages,
+          callbacks,
+          context,
+        );
+        attemptDecoder.finish();
+        if (toolCallEmitted) break;
+        const incomplete = attemptDecoder.incompleteCall ?? attemptDecoder.malformedCall;
+        if (incomplete) {
+          if (attempt === 0) {
+            this.log(`Gemini tool call was incomplete (${incomplete}); retrying once.`);
+            closeThinking();
+            forceNote = INCOMPLETE_CALL_RETRY_NOTE;
+            continue;
+          }
+          finalIncomplete = incomplete;
+          break;
+        }
+        const problem =
+          toolsOffered && textChars > 0
+            ? toolFreeProblem(responseText, false, toolsRan)
+            : null;
+        if (problem && attempt === 0) {
+          this.log(`Gemini replied without a tool call (${problem}); retrying once.`);
+          debugLog(`discarded tool-free reply (${problem}): ${responseText.slice(0, 200)}`);
+          closeThinking();
+          forceNote = toolForceNote(problem);
+          continue;
+        }
+        finalProblem = problem;
+        break;
+      }
+      closeThinking();
+      if (finalIncomplete && !toolCallEmitted) {
+        const notice = incompleteCallNotice(finalIncomplete);
+        pendingText += notice;
+        textChars += notice.length;
+        flushText();
+        this.log(`Gemini tool call remained incomplete (${finalIncomplete}).`);
+      } else {
+        flushText();
+        if (!toolCallEmitted && finalProblem) {
+          this.log(
+            `Gemini finished without a tool block after retry (${finalProblem}); leaving the task open.`,
+          );
+        } else if (!toolCallEmitted && textChars > 0 && catalog.callable.has("task_complete")) {
+          // Autopilot mode expects an explicit task_complete call; if the
+          // model answered in plain text instead, emit it in the same round
+          // so VS Code does not nudge into a new round and hide the final
+          // answer as an intermediate response.
+          toolCallEmitted = true;
+          const summary = taskCompleteSummary(responseText);
+          debugLog(`task_complete: ${summary}`);
+          progress.report(
+            new vscode.LanguageModelToolCallPart(randomUUID(), "task_complete", { summary }),
+          );
+        }
       }
       debugLog(
         `chat done: model=${model.id} in ${Date.now() - startedAt}ms ` +
           `text=${textChars} chars, thoughts=${thoughtsChars} chars, chunks=${chunkCount}` +
-          `${toolCallEmitted ? ", tool call emitted" : ""}`,
+          `${toolCallEmitted ? ", tool call emitted" : ""}` +
+          `${finalProblem ? `, tool-free=${finalProblem}` : ""}` +
+          `${finalIncomplete ? `, incomplete=${finalIncomplete}` : ""}`,
       );
       if (!toolCallEmitted && textChars === 0 && thoughtsChars === 0) {
         // Completing with no parts makes VS Code show a generic empty-response
@@ -418,6 +485,8 @@ export interface TurnCallbacks {
 export interface TurnToolContext {
   instructions: string;
   reminder: string;
+  /** Extra note appended on a forced retry (give-up/progress/incomplete call). */
+  forceNote?: string;
   /** Compact the tool protocol further when a prompt is rejected as too large. */
   shrink?: (level: number) => { instructions: string; reminder: string };
 }
@@ -436,16 +505,19 @@ export async function runGeminiTurn(
 ): Promise<TurnOutcome> {
   const withToolContext = (
     context: TurnToolContext | undefined,
-  ): ChatMessageLike[] =>
-    context?.instructions
-      ? [
-          { role: "system", text: context.instructions },
-          ...baseMessages,
-          ...(context.reminder
-            ? [{ role: "user" as const, text: context.reminder }]
-            : []),
-        ]
-      : [...baseMessages];
+  ): ChatMessageLike[] => {
+    if (!context?.instructions) return [...baseMessages];
+    const reminder = [context.reminder, context.forceNote]
+      .filter((value): value is string => Boolean(value && value.trim()))
+      .join("\n\n");
+    return [
+      { role: "system", text: context.instructions },
+      ...baseMessages,
+      ...(reminder
+        ? [{ role: "user" as const, text: reminder, synthetic: true }]
+        : []),
+    ];
+  };
   const chatMessages = withToolContext(toolContext);
   const apiModel = findApiModel(modelId);
   if (apiModel) {
@@ -499,8 +571,12 @@ export async function runGeminiTurn(
   let transientRetries = 0;
   for (let attempt = 0; attempt < caps.length; attempt++) {
     const cap = caps[attempt];
-    const context =
+    const baseContext =
       attempt === 0 ? toolContext : (toolContext?.shrink?.(attempt) ?? toolContext);
+    const context =
+      baseContext && toolContext?.forceNote
+        ? { ...baseContext, forceNote: toolContext.forceNote }
+        : baseContext;
     const prompt = flattenTranscript(withToolContext(context), cap);
     callbacks.onLog?.(
       `dispatch: transport=${usedTransport} model=${webModel.id} prompt=${prompt.length} chars` +

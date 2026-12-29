@@ -13,6 +13,15 @@ import {
   findWebModel,
   flattenTranscript,
   GeminiWebError,
+  incompleteCallNotice,
+  INCOMPLETE_CALL_RETRY_NOTE,
+  looksLikeFakeCompletion,
+  looksLikeGiveUp,
+  looksLikeProgressOnly,
+  looksLikeRemoteSandbox,
+  parseFencedBody,
+  toolForceNote,
+  toolFreeProblem,
   geminiInitUrl,
   FrameParser,
   isGeminiServerHealth,
@@ -619,12 +628,23 @@ test("ToolCallDecoder accepts the marker form and rejects unknown tools", () => 
   assert.ok(unknown.texts.join("").includes("other_tool"));
 });
 
-test("ToolCallDecoder flushes an incomplete call as text on finish", () => {
+test("ToolCallDecoder marks an incomplete call without leaking its JSON", () => {
   const { decoder, texts, calls } = collectDecoder(["read_file"]);
   decoder.push("intro\n```read_file\n{\"path\": ");
   decoder.finish();
   assert.equal(calls.length, 0);
-  assert.ok(texts.join("").includes("read_file"));
+  assert.equal(decoder.incompleteCall, "read_file");
+  assert.ok(texts.join("").includes("intro"));
+  assert.ok(!texts.join("").includes("```read_file"));
+  assert.ok(!texts.join("").includes('"path"'));
+
+  const marker = collectDecoder(["read_file"]);
+  marker.decoder.push('intro <gemini_tool_call>{"name":"read_file","input":{"path":"a');
+  marker.decoder.finish();
+  assert.equal(marker.calls.length, 0);
+  assert.equal(marker.decoder.incompleteCall, "read_file");
+  assert.ok(marker.texts.join("").includes("intro"));
+  assert.ok(!marker.texts.join("").includes("gemini_tool_call"));
 });
 
 test("ToolCallDecoder accepts a fence closed by end-of-stream (cleanText strips trailing fence)", () => {
@@ -690,6 +710,286 @@ test("buildToolProtocolInstructions honors compact retry limits", () => {
   });
   assert.ok(full.includes("D".repeat(500)));
   assert.ok(!compact.includes("D".repeat(500)));
-  assert.ok(compact.length < full.length / 4);
+  const fullTool = full.slice(full.indexOf("huge_tool"));
+  const compactTool = compact.slice(compact.indexOf("huge_tool"));
+  assert.ok(compactTool.length < fullTool.length / 4);
+  assert.ok(compact.length < full.length / 2);
   assert.ok(compact.includes("huge_tool"));
+});
+
+
+function decoderWithCatalog(tools) {
+  const catalog = buildToolCatalog(tools);
+  const texts = [];
+  const calls = [];
+  const decoder = new ToolCallDecoder(
+    catalog.callable,
+    (d) => texts.push(d),
+    (c) => calls.push(c),
+    catalog.fenced,
+  );
+  return { catalog, decoder, texts, calls };
+}
+
+test("ToolCallDecoder accepts a raw bash fence body and key:value arguments", () => {
+  const { decoder, calls, texts } = decoderWithCatalog([
+    {
+      name: "bash",
+      description: "Run a shell command",
+      inputSchema: {
+        type: "object",
+        properties: { command: { type: "string" }, timeout: { type: "number" } },
+        required: ["command"],
+      },
+    },
+    {
+      name: "read_file",
+      description: "Read a file",
+      inputSchema: {
+        type: "object",
+        properties: { path: { type: "string" } },
+        required: ["path"],
+      },
+    },
+  ]);
+  decoder.push('I\'ll check the file first.\n\n```bash\nls -la "/home/corp/다운로드/Excel (8).xls"\n```');
+  decoder.finish();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].name, "bash");
+  assert.deepEqual(calls[0].input, {
+    command: 'ls -la "/home/corp/다운로드/Excel (8).xls"',
+  });
+  assert.ok(texts.join("").includes("check the file first"));
+
+  const keyValue = decoderWithCatalog([
+    {
+      name: "read_file",
+      inputSchema: {
+        type: "object",
+        properties: { path: { type: "string" } },
+        required: ["path"],
+      },
+    },
+  ]);
+  keyValue.decoder.push("```read_file\npath: src/index.ts\n```");
+  keyValue.decoder.finish();
+  assert.equal(keyValue.calls.length, 1);
+  assert.deepEqual(keyValue.calls[0].input, { path: "src/index.ts" });
+});
+
+test("shell language aliases map to the terminal tool only when the reply opens with it", () => {
+  const tool = {
+    name: "run_in_terminal",
+    description: "Run a command",
+    inputSchema: {
+      type: "object",
+      properties: { command: { type: "string" }, explain: { type: "string" } },
+      required: ["command"],
+    },
+  };
+  const { catalog, decoder, calls, texts } = decoderWithCatalog([tool]);
+  assert.equal(catalog.fenced.shell?.name, "run_in_terminal");
+  decoder.push("```sh\nls -la\n```");
+  decoder.finish();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].name, "run_in_terminal");
+  assert.equal(calls[0].input.command, "ls -la");
+  assert.equal(texts.join(""), "");
+
+  const headed = decoderWithCatalog([tool]);
+  headed.decoder.push("# Notes\n\n```sh\nls -la\n```");
+  headed.decoder.finish();
+  assert.equal(headed.calls.length, 0);
+  assert.ok(headed.texts.join("").includes("ls -la"));
+});
+
+test("ToolCallDecoder drops restarted markers and malformed known tool blocks", () => {
+  const restarted = collectDecoder(["read_file"]);
+  restarted.decoder.push('<gemini_tool_call>{"name":"read_file","input":{"path":"a.ts"');
+  restarted.decoder.push('<gemini_tool_call>{"name":"read_file","input":{"path":"b.ts"}}');
+  restarted.decoder.finish();
+  assert.equal(restarted.calls.length, 1);
+  assert.deepEqual(restarted.calls[0].input, { path: "b.ts" });
+
+  const invalid = decoderWithCatalog([
+    {
+      name: "search",
+      inputSchema: {
+        type: "object",
+        properties: { query: { type: "string" }, limit: { type: "number" } },
+        required: ["query"],
+      },
+    },
+  ]);
+  invalid.decoder.push('pre\n```search\n{"query":\n```');
+  invalid.decoder.finish();
+  assert.equal(invalid.calls.length, 0);
+  assert.equal(invalid.decoder.malformedCall, "search");
+  assert.ok(invalid.texts.join("").includes("pre"));
+  assert.ok(!invalid.texts.join("").includes("```search"));
+});
+
+test("ToolCallDecoder handles a shell closing fence stuck to the command", () => {
+  const { decoder, calls, texts } = decoderWithCatalog([
+    {
+      name: "run_in_terminal",
+      inputSchema: {
+        type: "object",
+        properties: { command: { type: "string" } },
+        required: ["command"],
+      },
+    },
+  ]);
+  decoder.push("```bash\nls -la\n```");
+  decoder.finish();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].input.command, "ls -la");
+  assert.equal(texts.join(""), "");
+});
+
+test("tool protocol mentions shell blocks and long writes, and caps the catalog", () => {
+  const tools = [
+    {
+      name: "bash",
+      description: "Run a shell command",
+      inputSchema: {
+        type: "object",
+        properties: { command: { type: "string" } },
+        required: ["command"],
+      },
+    },
+    {
+      name: "edit_file",
+      description: "Edit a file",
+      inputSchema: {
+        type: "object",
+        properties: { path: { type: "string" } },
+        required: ["path"],
+      },
+    },
+  ];
+  for (let index = 0; index < 40; index += 1) {
+    tools.push({ name: `extra_${index}`, description: "extra" });
+  }
+  const catalog = buildToolCatalog(tools);
+  assert.equal(catalog.callable.size, 42);
+  assert.ok(catalog.entries.length <= 30);
+  assert.ok(catalog.entries.some((entry) => entry.name === "bash"));
+  const instructions = buildToolProtocolInstructions(catalog);
+  assert.ok(instructions.includes("```bash"));
+  assert.ok(instructions.includes("write it in parts"));
+});
+
+test("flattenTranscript pins the current request and condenses old/duplicate tool results", () => {
+  const huge = "x".repeat(9_000);
+  const latestResult = "LATEST_RESULT " + "D".repeat(5_000);
+  const messages = [
+    { role: "system", text: "SYS" },
+    { role: "user", text: "OLD " + huge },
+    { role: "assistant", text: "old answer " + huge },
+    {
+      role: "user",
+      text: "",
+      toolResults: [
+        { name: "bash", text: "OLD_UNIQUE " + "C".repeat(4_000) },
+        { name: "bash", text: latestResult },
+      ],
+    },
+    {
+      role: "assistant",
+      text: "",
+      toolCalls: [{ name: "read_file", input: { path: "a.ts" } }],
+    },
+    {
+      role: "user",
+      text: "",
+      toolResults: [
+        { name: "read_file", text: "THIRD_RESULT " + "E".repeat(5_000) },
+        { name: "bash", text: latestResult },
+      ],
+    },
+    { role: "user", text: "CURRENT REQUEST " + "q".repeat(100) },
+  ];
+  const out = flattenTranscript(messages, 120_000);
+  assert.ok(out.includes("User: CURRENT REQUEST"));
+  assert.ok(out.includes("OLD_UNIQUE"));
+  assert.ok(!out.includes("C".repeat(4_000)));
+  assert.ok(out.includes("older result shortened"));
+  assert.ok(out.includes("[Same result as a later call below]"));
+  assert.ok(out.includes("THIRD_RESULT " + "E".repeat(5_000)));
+  assert.ok(out.includes("LATEST_RESULT " + "D".repeat(5_000)));
+  assert.ok(out.includes("Tool results:"));
+});
+
+test("flattenTranscript keeps the pinned request within a tight budget and outside synthetic reminders", () => {
+  const out = flattenTranscript(
+    [
+      { role: "system", text: "RULES" },
+      { role: "user", text: "OLD ".repeat(300) },
+      { role: "assistant", text: "ANSWER ".repeat(300) },
+      { role: "user", text: "PINNED_REQUEST_MARKER" },
+      { role: "user", text: "REMINDER_MARKER", synthetic: true },
+    ],
+    900,
+  );
+  assert.ok(out.startsWith("System instructions:\nRULES"));
+  assert.ok(out.includes("PINNED_REQUEST_MARKER"));
+  assert.ok(out.includes("REMINDER_MARKER"));
+  assert.ok(!out.includes("OLD ".repeat(300)));
+  assert.ok(out.length <= 900);
+  assert.ok(out.indexOf("REMINDER_MARKER") > out.indexOf("PINNED_REQUEST_MARKER"));
+});
+
+test("toolFreeProblem classifies progress-only, give-up, sandbox, and fake completion", () => {
+  assert.equal(
+    toolFreeProblem("`/home/corp/다운로드/Excel (8).xls` 파일의 형식, 시트 구성, 도구를 먼저 확인하겠습니다."),
+    "progressOnly",
+  );
+  assert.equal(toolFreeProblem("I'll check the file first."), "progressOnly");
+  assert.equal(looksLikeProgressOnly("작업을 완료했습니다. 필요하면 다시 확인하겠습니다."), false);
+  assert.equal(
+    toolFreeProblem("파일에 접근할 수 없습니다. 파일 내용을 붙여넣어 주세요."),
+    "giveUp",
+  );
+  assert.equal(
+    toolFreeProblem("I cannot access your files. Please paste the contents here."),
+    "giveUp",
+  );
+  assert.equal(looksLikeGiveUp("ok"), false);
+  assert.equal(looksLikeRemoteSandbox("saved in /mnt/data/out.xlsx"), true);
+  assert.equal(toolFreeProblem("done in /mnt/data/out.xlsx"), "sandbox");
+  assert.equal(looksLikeFakeCompletion("I have created the file."), true);
+  assert.equal(toolFreeProblem("I have created the file.", false, false), "fakeCompletion");
+  assert.equal(toolFreeProblem("I have created the file.", false, true), null);
+  assert.equal(toolFreeProblem("The file is at src/index.ts."), null);
+  assert.ok(toolForceNote("progressOnly").includes("block"));
+  assert.ok(toolForceNote("giveUp").includes("access"));
+  assert.ok(INCOMPLETE_CALL_RETRY_NOTE.includes("cut off"));
+  assert.ok(incompleteCallNotice("bash").includes("bash"));
+});
+
+test("parseFencedBody supports JSON, key:value, and SEARCH/REPLACE forms", () => {
+  const catalog = buildToolCatalog([
+    {
+      name: "edit_file",
+      inputSchema: {
+        type: "object",
+        properties: {
+          path: { type: "string" },
+          oldString: { type: "string" },
+          newString: { type: "string" },
+        },
+        required: ["path", "oldString", "newString"],
+      },
+    },
+  ]);
+  const spec = catalog.fenced.specs.get("edit_file");
+  assert.deepEqual(
+    parseFencedBody(spec, '{"path":"a.ts","oldString":"x","newString":"y"}'),
+    { path: "a.ts", oldString: "x", newString: "y" },
+  );
+  assert.deepEqual(
+    parseFencedBody(spec, "path: a.ts\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE"),
+    { path: "a.ts", oldString: "old", newString: "new" },
+  );
 });
