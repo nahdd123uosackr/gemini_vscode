@@ -82,7 +82,10 @@ export class FrameParser {
       const marker = /^(\d+)\n/.exec(this.buffer);
       if (!marker) break; // partial length marker: wait for more input
       const expected = Number(marker[1]);
-      const start = marker[0].length;
+      // Google counts the length from the newline after the digits through
+      // the newline after the JSON payload, so the payload starts at the
+      // digits end (marker[0] also covers that first newline).
+      const start = marker[1].length;
       // String.length counts UTF-16 code units, matching Google's framing.
       if (this.buffer.length < start + expected) break;
       const payload = this.buffer.slice(start, start + expected);

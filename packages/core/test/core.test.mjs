@@ -24,7 +24,9 @@ import {
 
 function frame(parts) {
   const json = JSON.stringify(parts);
-  return `${json.length}\n${json}`;
+  // Real Google framing: the length counts the newline after the digits
+  // plus the JSON plus its trailing newline.
+  return `${json.length + 2}\n${json}\n`;
 }
 
 function candidate(text, thoughts = "", completed = false) {
@@ -189,6 +191,20 @@ test("streamGeminiWeb reports diagnostics via onLog, including empty streams", a
     emptyLogs.some((m) => m.includes("EMPTY")),
     emptyLogs.join("\n"),
   );
+});
+
+test("FrameParser parses captured real Google framing (length includes both newlines)", () => {
+  const body =
+    ")]}'\n\n177\n" +
+    '[["wrb.fr",null,"[null,[\\"c_c619bcc5a50331a0\\",\\"r_c6143c0e6d807668\\"],{\\"18\\":\\"r_c6143c0e6d807668\\",\\"21\\":[\\"TJ6UZQHMMGJL7zepvWrHyLE1s-ElUn6P8yLRxN3eydg\\"],\\"44\\":true}]" ]]\n'.replace("] ]", "]]") +
+    "116\n" +
+    '[["wrb.fr",null,"[null,[\\"c_c619bcc5a50331a0\\",\\"r_c6143c0e6d807668\\"],{\\"11\\":[\\"Say OK only.\\"],\\"44\\":true}]"]]\n';
+  const parser = new FrameParser();
+  const frames = parser.feed(body);
+  frames.push(...parser.feed(""));
+  const events = extractEvents(frames);
+  assert.ok(events.length >= 2, `expected >=2 events, got ${events.length}`);
+  assert.equal(events[0].cid, "c_c619bcc5a50331a0");
 });
 
 test("FrameParser handles split chunks and the anti-XSSI prefix", () => {
