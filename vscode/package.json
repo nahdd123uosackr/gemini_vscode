@@ -1,7 +1,7 @@
 {
   "name": "gemini-web-vscode",
   "displayName": "Gemini Web for VS Code (unofficial)",
-  "version": "0.11.4",
+  "version": "0.11.5",
   "description": "Use your gemini.google.com session (Google AI Free / Pro / Ultra) as chat models in VS Code Copilot Chat. No API key needed. Unofficial; not affiliated with Google.",
   "publisher": "nahdd123uosackr",
   "license": "MIT",
@@ -65,7 +65,7 @@
         "icon": "$(sparkle)",
         "welcomeTitle": "Gemini Web Task",
         "welcomeMessage": "Run tasks as Gemini Web sessions with resumable history",
-        "inputPlaceholder": "Delegate a task to Gemini Web\u2026",
+        "inputPlaceholder": "Delegate a task to Gemini Web…",
         "order": 9,
         "description": "Task sessions backed by gemini.google.com (unofficial client; text-only in this version)"
       }
@@ -124,6 +124,12 @@
         "category": "Gemini Web"
       },
       {
+        "command": "geminiWeb.showUsage",
+        "title": "Show Usage & Context",
+        "category": "Gemini Web",
+        "icon": "$(dashboard)"
+      },
+      {
         "command": "geminiWeb.openWeb",
         "title": "Open gemini.google.com",
         "category": "Gemini Web"
@@ -167,7 +173,7 @@
       },
       {
         "command": "geminiWeb.editCode",
-        "title": "Edit Code\u2026",
+        "title": "Edit Code…",
         "category": "Gemini Web",
         "icon": "$(edit)"
       },
@@ -178,7 +184,7 @@
       },
       {
         "command": "geminiWeb.askAboutCode",
-        "title": "Ask About This Code\u2026",
+        "title": "Ask About This Code…",
         "category": "Gemini Web"
       },
       {
@@ -274,7 +280,7 @@
       },
       {
         "command": "geminiWeb.searchProject",
-        "title": "Search the Project\u2026",
+        "title": "Search the Project…",
         "category": "Gemini Web",
         "icon": "$(search)"
       },
@@ -452,7 +458,7 @@
         "geminiWeb.debug.deep": {
           "type": "boolean",
           "default": false,
-          "description": "Deep debug mode: record detailed request/response traces in the in-memory log (secrets are redacted). Toggle with \u201cGemini Web: Toggle Deep Debug Mode\u201d; export with \u201cExport Log\u201d."
+          "description": "Deep debug mode: record detailed request/response traces in the in-memory log (secrets are redacted). Toggle with “Gemini Web: Toggle Deep Debug Mode”; export with “Export Log”."
         },
         "geminiWeb.update.autoCheck": {
           "type": "boolean",
@@ -483,7 +489,7 @@
         "geminiWeb.editor.model": {
           "type": "string",
           "default": "auto",
-          "description": "Model used by editor actions (edit/explain/fix/document/tests/review). Use \u201cauto\u201d for Gemini Auto (or the first API model when only an API key is set), or a model id such as gemini-3-pro."
+          "description": "Model used by editor actions (edit/explain/fix/document/tests/review). Use “auto” for Gemini Auto (or the first API model when only an API key is set), or a model id such as gemini-3-pro."
         },
         "geminiWeb.git.model": {
           "type": "string",
@@ -638,7 +644,7 @@
         "geminiWeb.autoCommit.enabled": {
           "type": "boolean",
           "default": false,
-          "description": "Enable idle-based auto-commit for this workspace (toggle with \u201cTurn Auto-commit On/Off\u201d)."
+          "description": "Enable idle-based auto-commit for this workspace (toggle with “Turn Auto-commit On/Off”)."
         },
         "geminiWeb.autoCommit.mode": {
           "type": "string",

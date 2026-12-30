@@ -6,6 +6,7 @@ import {
   extractInitTokens,
   FrameParser,
   GeminiWebError,
+  geminiBaseUrl,
   geminiInitUrl,
   GITHUB_LATEST_RELEASE_API,
   GITHUB_RELEASES_URL,
@@ -14,6 +15,7 @@ import {
   locateGeminiServer,
   messageForErrorCode,
   parseGoogleAccounts,
+  parseGeminiUsageHtml,
   parseLatestRelease,
   pickSessionCookies,
   releaseAssetUrl,
@@ -30,6 +32,7 @@ import {
   type RelayChunkBody,
   type RelayDoneBody,
   type RelayPollResponse,
+  type RelayUsageReply,
   type SessionCookies,
   type SyncPayload,
   type WebModelDef,
@@ -75,6 +78,7 @@ interface SyncState {
 let polling = false;
 let relayConnected = false;
 const activeJobs = new Map<string, AbortController>();
+const activeUsageRequests = new Set<string>();
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -443,8 +447,8 @@ async function switchGoogleAccount(index: number): Promise<{ ok: boolean; error?
  */
 async function postRelay(
   portRef: { port: number },
-  path: "/relay/chunk" | "/relay/done",
-  body: RelayChunkBody | RelayDoneBody,
+  path: "/relay/chunk" | "/relay/done" | "/relay/usage",
+  body: RelayChunkBody | RelayDoneBody | RelayUsageReply,
   attempts = RELAY_POST_ATTEMPTS,
 ): Promise<void> {
   let lastError: Error | undefined;
@@ -479,6 +483,47 @@ async function postRelay(
     }
   }
   throw lastError ?? new Error(`relay post ${path} failed`);
+}
+
+async function handleUsageRequest(port: number, requestId: string): Promise<void> {
+  if (activeUsageRequests.has(requestId)) return;
+  activeUsageRequests.add(requestId);
+  const portRef = { port };
+  try {
+    const authuser = await getSelectedAuthuser();
+    const response = await fetch(
+      `${geminiBaseUrl(authuser)}/usage`,
+      {
+        credentials: "include",
+        headers: { Accept: "text/html,application/xhtml+xml" },
+        signal: AbortSignal.timeout(20_000),
+      },
+    );
+    if (!response.ok) {
+      throw new Error(`Gemini usage page failed (HTTP ${response.status}).`);
+    }
+    const html = await response.text();
+    const usage = parseGeminiUsageHtml(html, Date.now());
+    if (!usage) {
+      throw new Error(
+        "Gemini usage page did not include quota data. Sign in at gemini.google.com again.",
+      );
+    }
+    await postRelay(portRef, "/relay/usage", { requestId, usage });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn(`[gemini-web] usage request ${requestId.slice(0, 8)} failed: ${message}`);
+    await postRelay(portRef, "/relay/usage", { requestId, error: message }).catch(
+      (postError) => {
+        console.warn(
+          `[gemini-web] usage reply ${requestId.slice(0, 8)} could not be delivered:`,
+          postError,
+        );
+      },
+    );
+  } finally {
+    activeUsageRequests.delete(requestId);
+  }
 }
 
 async function runGenerate(input: {
@@ -733,6 +778,9 @@ async function pollLoop(): Promise<void> {
       }
       for (const jobId of poll.cancels ?? []) {
         activeJobs.get(jobId)?.abort();
+      }
+      if (poll.usageRequest) {
+        void handleUsageRequest(port, poll.usageRequest.requestId);
       }
       if (poll.job) {
         const controller = new AbortController();

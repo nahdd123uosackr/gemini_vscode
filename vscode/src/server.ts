@@ -12,10 +12,13 @@ import {
   SERVER_PORTS,
   type HealthResponse,
   type Citation,
+  type GeminiUsageInfo,
   type RelayChunkBody,
   type RelayDoneBody,
   type RelayJobRequest,
   type RelayPollResponse,
+  type RelayUsageReply,
+  type RelayUsageRequest,
   type SyncPayload,
   type WebModelDef,
 } from "@gemini-vscode/core";
@@ -25,6 +28,15 @@ export interface RelayChunk {
   text?: string;
   thoughts?: string;
   citations?: Citation[];
+}
+
+interface PendingUsageRequest {
+  id: string;
+  resolve: (usage: GeminiUsageInfo) => void;
+  reject: (error: Error) => void;
+  timer: NodeJS.Timeout;
+  cleanup: () => void;
+  dispatchedAt: number;
 }
 
 interface RelayJob {
@@ -52,7 +64,7 @@ interface RelayJob {
 }
 
 const MAX_BODY_BYTES = 256 * 1024;
-const SERVER_VERSION = "0.11.4";
+const SERVER_VERSION = "0.11.5";
 /** A browser that polls at least this often counts as connected. */
 const RELAY_FRESH_MS = 45_000;
 const PICKUP_TIMEOUT_MS = 45_000;
@@ -117,6 +129,7 @@ export class LocalServer {
   private readonly httpServers: http.Server[] = [];
   private readonly jobs = new Map<string, RelayJob>();
   private readonly pendingJobs: string[] = [];
+  private readonly usageRequests = new Map<string, PendingUsageRequest>();
   private readonly pollWaiters = new Set<() => void>();
   private readonly cancelledJobIds = new Set<string>();
   private lastPollAt = 0;
@@ -195,6 +208,92 @@ export class LocalServer {
   private debugLog(message: string): void {
     const debug = vscode.workspace.getConfiguration("geminiWeb").get<boolean>("debug", false);
     if (debug) this.log(message);
+  }
+
+  /** Ask the browser extension to fetch and parse the Gemini account usage page. */
+  requestUsageViaRelay(
+    input: { signal?: AbortSignal; timeoutMs?: number } = {},
+  ): Promise<GeminiUsageInfo> {
+    if (!this.relayConnected) {
+      return Promise.reject(
+        new Error(
+          "Browser relay is not connected. Open Chrome/Edge with the Gemini Web companion extension installed.",
+        ),
+      );
+    }
+    if (input.signal?.aborted) return Promise.reject(new Error("Usage request aborted."));
+    const requestId = crypto.randomUUID();
+    return new Promise<GeminiUsageInfo>((resolve, reject) => {
+      const timeoutMs = input.timeoutMs ?? 15_000;
+      let entry: PendingUsageRequest;
+      const onAbort = (): void => {
+        if (!this.usageRequests.delete(requestId)) return;
+        clearTimeout(entry.timer);
+        entry.cleanup();
+        reject(new Error("Usage request aborted."));
+      };
+      const timer = setTimeout(() => {
+        if (!this.usageRequests.delete(requestId)) return;
+        entry.cleanup();
+        reject(
+          new Error("Timed out waiting for the browser extension to fetch Gemini usage."),
+        );
+      }, timeoutMs);
+      const cleanup = (): void => {
+        input.signal?.removeEventListener("abort", onAbort);
+      };
+      entry = {
+        id: requestId,
+        resolve,
+        reject,
+        timer,
+        cleanup,
+        dispatchedAt: 0,
+      };
+      this.usageRequests.set(requestId, entry);
+      input.signal?.addEventListener("abort", onAbort, { once: true });
+      this.debugLog(`usage request ${requestId.slice(0, 8)} queued for browser relay`);
+      this.notifyPollWaiters();
+    });
+  }
+
+  private nextUsageRequest(): PendingUsageRequest | undefined {
+    const now = Date.now();
+    for (const entry of this.usageRequests.values()) {
+      if (entry.dispatchedAt === 0 || now - entry.dispatchedAt >= 5_000) return entry;
+    }
+    return undefined;
+  }
+
+  private async handleUsageReply(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+  ): Promise<void> {
+    const parsed = await this.readJsonBody<RelayUsageReply>(req);
+    if (parsed.error || !parsed.value?.requestId) {
+      this.sendJson(res, parsed.error === "too-large" ? 413 : 400, {
+        ok: false,
+        error: parsed.error === "too-large" ? "Payload too large" : "invalid usage reply",
+      });
+      return;
+    }
+    const body = parsed.value;
+    const entry = this.usageRequests.get(body.requestId);
+    if (!entry) {
+      this.sendJson(res, 404, { ok: false, error: "unknown or expired usage request" });
+      return;
+    }
+    this.usageRequests.delete(body.requestId);
+    clearTimeout(entry.timer);
+    entry.cleanup();
+    if (body.usage && Array.isArray(body.usage.pools) && body.usage.pools.length > 0) {
+      entry.resolve(body.usage);
+    } else {
+      entry.reject(
+        new Error(body.error?.trim() || "Browser relay could not read Gemini usage data."),
+      );
+    }
+    this.sendJson(res, 200, { ok: true });
   }
 
   runRelayJob(input: {
@@ -338,6 +437,12 @@ export class LocalServer {
 
   async dispose(): Promise<void> {
     this.disposed = true;
+    for (const entry of this.usageRequests.values()) {
+      clearTimeout(entry.timer);
+      entry.cleanup();
+      entry.reject(new Error("Local server shutting down."));
+    }
+    this.usageRequests.clear();
     this.notifyPollWaiters();
     for (const job of this.jobs.values()) {
       job.cancelled = true;
@@ -467,7 +572,9 @@ export class LocalServer {
     );
     this.failAbandonedJobs(active);
     const hasDeliverable = () =>
-      this.pendingJobs.length > 0 || [...active].some((id) => this.cancelledJobIds.has(id));
+      this.pendingJobs.length > 0 ||
+      this.nextUsageRequest() !== undefined ||
+      [...active].some((id) => this.cancelledJobIds.has(id));
     if (!hasDeliverable()) {
       await this.waitForPollWake(waitS * 1000);
     }
@@ -497,9 +604,16 @@ export class LocalServer {
         };
       }
     }
+    let usageRequest: RelayUsageRequest | undefined;
+    const pendingUsage = this.nextUsageRequest();
+    if (pendingUsage) {
+      pendingUsage.dispatchedAt = Date.now();
+      usageRequest = { requestId: pendingUsage.id };
+    }
     const body: RelayPollResponse = {
       ...(jobRequest ? { job: jobRequest } : {}),
       ...(cancels.length > 0 ? { cancels } : {}),
+      ...(usageRequest ? { usageRequest } : {}),
     };
     this.sendJson(res, 200, body);
   }
@@ -691,6 +805,10 @@ export class LocalServer {
     }
     if (req.method === "POST" && url.pathname === "/relay/done") {
       await this.handleDone(req, res);
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/relay/usage") {
+      await this.handleUsageReply(req, res);
       return;
     }
     this.sendJson(res, 404, { ok: false, error: "not found" });

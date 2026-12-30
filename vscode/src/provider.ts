@@ -45,6 +45,7 @@ import {
 } from "@gemini-vscode/core";
 import type { LocalServer } from "./server.js";
 import type { SessionStore } from "./store.js";
+import type { ContextUsageInput } from "./usage.js";
 
 const DEFAULT_MAX_INPUT_TOKENS = 350_000;
 const DEFAULT_MAX_OUTPUT_TOKENS = 65_536;
@@ -234,6 +235,7 @@ export class GeminiChatProvider
   readonly onDidChangeLanguageModelChatInformation = this.emitter.event;
 
   private projectContextProvider: ProjectContextProvider = () => "";
+  private contextUsageListener?: (usage: ContextUsageInput) => void;
   /** The service refused a long prompt once; keep future requests on short budgets. */
   private shortPromptsOnly = false;
   private readonly modelIssues = new Map<string, ModelIssue>();
@@ -259,6 +261,10 @@ export class GeminiChatProvider
 
   setProjectContextProvider(provider: ProjectContextProvider): void {
     this.projectContextProvider = provider;
+  }
+
+  setContextUsageListener(listener: (usage: ContextUsageInput) => void): void {
+    this.contextUsageListener = listener;
   }
 
   refresh(): void {
@@ -620,6 +626,7 @@ export class GeminiChatProvider
             onShortMode: () => {
               this.shortPromptsOnly = true;
             },
+            onContext: (usage) => this.contextUsageListener?.(usage),
           },
         );
         attemptDecoder.finish();
@@ -856,6 +863,8 @@ export interface TurnRunOptions {
   shortPromptsOnly?: boolean;
   /** Called when the 1173 fallback succeeds locally so later turns stay short. */
   onShortMode?: () => void;
+  /** Reports the final prompt/context sizes of each dispatched request. */
+  onContext?: (usage: ContextUsageInput) => void;
 }
 
 /**
@@ -889,9 +898,22 @@ export async function runGeminiTurn(
     ];
   };
   const chatMessages = withToolContext(toolContext);
+  const tokenLimits = getTokenLimits();
   const apiModel = findApiModel(modelId);
   if (apiModel) {
     const promptChars = chatMessages.reduce((sum, m) => sum + m.text.length, 0);
+    options?.onContext?.({
+      modelId: apiModel.id,
+      modelName: apiModel.name,
+      transport: "api",
+      promptChars,
+      capChars: Math.max(1, promptChars),
+      maxInputTokens: Math.min(apiModel.maxInputTokens, tokenLimits.maxInputTokens),
+      messageCount: baseMessages.length,
+      systemChars: chatMessages
+        .filter((message) => message.role === "system")
+        .reduce((sum, message) => sum + message.text.length, 0),
+    });
     callbacks.onLog?.(
       `dispatch: transport=api model=${apiModel.id} messageChars=${promptChars}`,
     );
@@ -914,7 +936,6 @@ export async function runGeminiTurn(
     4_000,
     Math.min(900_000, Number.isFinite(configuredCapRaw) ? Math.floor(configuredCapRaw) : DEFAULT_MAX_TRANSCRIPT_CHARS),
   );
-  const tokenLimits = getTokenLimits();
   const normalLimits = options?.shortPromptsOnly
     ? TRANSCRIPT_LIMITS
     : transcriptLimitsFor(tokenLimits.maxInputTokens);
@@ -940,8 +961,21 @@ export async function runGeminiTurn(
   let sizeRetryUsed = false;
   let transientRetries = 0;
   for (;;) {
-    const prompt = flattenTranscript(withToolContext(context), cap, {
+    const effectiveMessages = withToolContext(context);
+    const prompt = flattenTranscript(effectiveMessages, cap, {
       fenced: context?.fenced,
+    });
+    options?.onContext?.({
+      modelId: webModel.id,
+      modelName: webModel.name,
+      transport: usedTransport,
+      promptChars: prompt.length,
+      capChars: cap,
+      maxInputTokens: Math.min(webModel.maxInputTokens, tokenLimits.maxInputTokens),
+      messageCount: baseMessages.length,
+      systemChars: effectiveMessages
+        .filter((message) => message.role === "system")
+        .reduce((sum, message) => sum + message.text.length, 0),
     });
     callbacks.onLog?.(
       `dispatch: transport=${usedTransport} model=${webModel.id} prompt=${prompt.length} chars` +

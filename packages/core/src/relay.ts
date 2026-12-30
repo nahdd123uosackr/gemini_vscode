@@ -9,6 +9,7 @@ import { GeminiWebError } from "./client.js";
 import type { WebModelDef } from "./models.js";
 import type { Citation } from "./parse.js";
 import type { InitTokens, SessionCookies } from "./token.js";
+import type { GeminiUsageInfo } from "./usage.js";
 
 /**
  * Ports tried in order by both sides: the preferred default plus reserve
@@ -139,6 +140,20 @@ export interface RelayPollResponse {
   job?: RelayJobRequest;
   /** Active job ids the browser should abort (cancelled server-side). */
   cancels?: string[];
+  /** Asking the browser to fetch the Gemini account usage page out-of-band. */
+  usageRequest?: RelayUsageRequest;
+}
+
+/** One-shot usage fetch handed to the browser in a poll response. */
+export interface RelayUsageRequest {
+  requestId: string;
+}
+
+/** POST /relay/usage body: parsed usage payload or an error. */
+export interface RelayUsageReply {
+  requestId: string;
+  usage?: GeminiUsageInfo;
+  error?: string;
 }
 
 /** POST /relay/chunk body. Text/thoughts are deltas of cumulative snapshots. */

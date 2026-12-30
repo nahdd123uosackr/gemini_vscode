@@ -87,6 +87,7 @@ import {
   normalizeVersion,
   isNewerVersion,
   parseLatestRelease,
+  parseGeminiUsageHtml,
   releaseAssetUrl,
   GITHUB_RELEASES_URL,
   VSCODE_VSIX_ASSET,
@@ -1851,4 +1852,130 @@ test("parseLatestRelease extracts version and assets with download fallback", ()
     parseLatestRelease({ tag_name: "v1.0.0" }).htmlUrl,
     `${GITHUB_RELEASES_URL}/tag/v1.0.0`,
   );
+});
+
+
+test("parseGeminiUsageHtml extracts tier, pools, credits and reset times", () => {
+  const chunk = JSON.stringify([
+    {
+      data: {
+        viewer: {
+          status: { featureGates: { canSeeUsageLimits: true } },
+          if_can_see_usage_limits: {
+            rpcs: {
+              getUsageInfo: {
+                subscriptionTier: "TIER0",
+                pools: [
+                  {
+                    poolType: "GXU_WEEKLY",
+                    percentageUsed: 0.25,
+                    remainingCredits: "3600",
+                    gxu: { windowRefreshesAt: "2027-01-05T03:21:58.128440Z" },
+                  },
+                  {
+                    poolType: "BOUNDED_CAP_DAILY",
+                    percentageUsed: 0.0,
+                    remainingCredits: "15",
+                    gxu: null,
+                  },
+                  {
+                    poolType: "GXU_FIVE_HOURLY",
+                    percentageUsed: 0.04,
+                    remainingCredits: "600",
+                    gxu: { windowRefreshesAt: "2026-12-30T09:21:58.128399Z" },
+                  },
+                ],
+              },
+              id: "ViewerRpcs__viewer_rpcs_v1",
+            },
+          },
+        },
+      },
+    },
+  ]);
+  const page = JSON.stringify({
+    events: [{ id: "usage:0", kind: "chunk", chunk }],
+  });
+  const html = `<html><body><script type="application/json">${page}</script></body></html>`;
+  const now = Date.parse("2026-12-30T05:00:00Z");
+  const usage = parseGeminiUsageHtml(html, now);
+  assert.ok(usage);
+  assert.equal(usage.subscriptionTier, "TIER0");
+  assert.equal(usage.fetchedAt, now);
+  assert.equal(usage.pools.length, 3);
+  const weekly = usage.pools.find((pool) => pool.poolType === "GXU_WEEKLY");
+  assert.equal(weekly.percentageUsed, 0.25);
+  assert.equal(weekly.remainingCredits, 3600);
+  assert.equal(weekly.resetsAt, Date.parse("2027-01-05T03:21:58.128440Z"));
+  const fiveHour = usage.pools.find((pool) => pool.poolType === "GXU_FIVE_HOURLY");
+  assert.equal(fiveHour.percentageUsed, 0.04);
+  assert.equal(fiveHour.resetsAt, Date.parse("2026-12-30T09:21:58.128399Z"));
+  const daily = usage.pools.find((pool) => pool.poolType === "BOUNDED_CAP_DAILY");
+  assert.equal(daily.remainingCredits, 15);
+  assert.equal(daily.resetsAt, undefined);
+});
+
+test("parseGeminiUsageHtml tolerates direct JSON and rejects login pages", () => {
+  const direct = JSON.stringify({
+    rpcs: {
+      getUsageInfo: {
+        subscriptionTier: "TIER0",
+        pools: [{ poolType: "GXU_FIVE_HOURLY", percentageUsed: 0.5 }],
+      },
+    },
+  });
+  const usage = parseGeminiUsageHtml(
+    `<script type="application/json">${direct}</script>`,
+    123,
+  );
+  assert.ok(usage);
+  assert.equal(usage.pools[0].percentageUsed, 0.5);
+  assert.equal(usage.pools[0].remainingCredits, undefined);
+  assert.equal(usage.pools[0].resetsAt, undefined);
+  assert.equal(parseGeminiUsageHtml("<html>Sign in</html>"), null);
+  assert.equal(
+    parseGeminiUsageHtml('<script type="application/json">{"events":[]}</script>'),
+    null,
+  );
+});
+
+test("parseGeminiUsageHtml tolerates a streamed chunk missing its closing bracket", () => {
+  const inner = JSON.stringify([
+    {
+      data: {
+        viewer: {
+          if_can_see_usage_limits: {
+            rpcs: {
+              getUsageInfo: {
+                subscriptionTier: "TIER0",
+                pools: [
+                  {
+                    poolType: "GXU_FIVE_HOURLY",
+                    percentageUsed: 0.1,
+                    remainingCredits: "540",
+                    gxu: { windowRefreshesAt: "2026-12-30T09:21:58Z" },
+                  },
+                ],
+              },
+            },
+          },
+        },
+      },
+    },
+  ]);
+  // Real pages currently serve the chunk with the final `]` omitted.
+  const truncatedChunk = inner.slice(0, -1);
+  const page = JSON.stringify({
+    events: [{ id: "usage:0", kind: "chunk", chunk: truncatedChunk }],
+  });
+  const usage = parseGeminiUsageHtml(
+    `<script type="application/json">${page}</script>`,
+    456,
+  );
+  assert.ok(usage);
+  assert.equal(usage.subscriptionTier, "TIER0");
+  assert.equal(usage.pools[0].poolType, "GXU_FIVE_HOURLY");
+  assert.equal(usage.pools[0].percentageUsed, 0.1);
+  assert.equal(usage.pools[0].remainingCredits, 540);
+  assert.equal(usage.pools[0].resetsAt, Date.parse("2026-12-30T09:21:58Z"));
 });

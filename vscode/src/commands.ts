@@ -11,6 +11,13 @@ import type { PendingEditManager } from "./pendingEdits.js";
 import type { ProjectIndexService } from "./projectIndexService.js";
 import type { TerminalHistoryService } from "./terminalHistory.js";
 import type { GeminiChatProvider } from "./provider.js";
+import {
+  contextCompactText,
+  formatUsageReport,
+  quotaCompactText,
+  usageLanguage,
+  type UsageService,
+} from "./usage.js";
 import { generateCommitMessage } from "./workspaceTools.js";
 
 export const GEMINI_WEB_URL = "https://gemini.google.com/app";
@@ -25,6 +32,7 @@ export interface CommandContext {
   index: ProjectIndexService;
   terminal: TerminalHistoryService;
   provider: GeminiChatProvider;
+  usage: UsageService;
 }
 
 /** Open the sign-in page; the browser extension syncs the session automatically. */
@@ -60,6 +68,9 @@ async function connectionContent(ctx: CommandContext): Promise<string> {
   const expiry = await ctx.store.getSessionExpiry();
   const tokens = await ctx.store.getTokens();
   const tokenAge = await ctx.store.tokensAgeMs();
+  const lang = usageLanguage();
+  const quota = ctx.usage.getQuota();
+  const context = ctx.usage.getContextUsage();
   return [
     "Gemini Web connection",
     "",
@@ -70,6 +81,16 @@ async function connectionContent(ctx: CommandContext): Promise<string> {
     `Session account: ${tokens?.email ?? "unknown"} (authuser ${tokens?.authuser ?? 0})`,
     `Bootstrap tokens captured: ${
       Number.isFinite(tokenAge) ? `${formatDuration(tokenAge)} ago` : "never"
+    }`,
+    `Gemini quota: ${
+      quota
+        ? `${quotaCompactText(quota, lang)} (${lang === "ko" ? "남음" : "remaining"})`
+        : ctx.usage.getQuotaError() ?? "not fetched yet"
+    }`,
+    `Context usage: ${
+      context
+        ? `${contextCompactText(context, lang)} · ~${Math.round(context.estimatedTokens).toLocaleString()} / ${context.maxInputTokens.toLocaleString()} tokens · ${context.promptChars.toLocaleString()} / ${context.capChars.toLocaleString()} chars`
+        : "no request recorded yet"
     }`,
     `API key: ${hasApiKey ? "set" : "not set"}`,
     `Pending edits: ${ctx.pending.count}`,
@@ -109,6 +130,33 @@ async function showQuickMenu(ctx: CommandContext): Promise<void> {
         expiry ? ` · cookie ${expiry > Date.now() ? `expires in ${formatDuration(expiry - Date.now())}` : "expired"}` : ""
       }`
     : "$(globe) Web session: not synced";
+  const lang = usageLanguage();
+  const quota = ctx.usage.getQuota();
+  const quotaError = ctx.usage.getQuotaError();
+  const context = ctx.usage.getContextUsage();
+  const usageLabel = quota
+    ? `$(dashboard) ${quotaCompactText(quota, lang)}`
+    : `$(dashboard) ${lang === "ko" ? "사용량 / 한도 확인" : "Check usage / quota"}`;
+  const usageDescription = [
+    hasSession
+      ? quota
+        ? lang === "ko"
+          ? "남은 사용한도"
+          : "remaining quota"
+        : quotaError
+          ? `${lang === "ko" ? "한도 확인 실패" : "quota unavailable"}`
+          : lang === "ko"
+            ? "확인 중…"
+            : "checking…"
+      : lang === "ko"
+        ? "웹 세션 필요"
+        : "web session needed",
+    context
+      ? `${contextCompactText(context, lang)} · ~${Math.round(context.estimatedTokens).toLocaleString()}/${context.maxInputTokens.toLocaleString()} tokens`
+      : lang === "ko"
+        ? "ctx 기록 없음"
+        : "ctx —",
+  ].join(" · ");
   interface MenuItem extends vscode.QuickPickItem {
     action?: string;
   }
@@ -119,6 +167,11 @@ async function showQuickMenu(ctx: CommandContext): Promise<void> {
         ctx.server.relayConnected ? "connected" : "disconnected"
       } · server :${ctx.server.port}`,
       action: "connectionStatus",
+    },
+    {
+      label: usageLabel,
+      description: usageDescription,
+      action: "geminiWeb.showUsage",
     },
     {
       label: `$(diff) Pending edits: ${ctx.pending.count} · $(database) Project index: ${ctx.index.fileCount} files`,
@@ -256,6 +309,23 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
 
   register("geminiWeb.tokenStatus", async () => {
     await showConnectionStatus(ctx, "Gemini Web token status");
+  });
+
+  register("geminiWeb.showUsage", async () => {
+    await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: "Gemini Web: checking usage…" },
+      () => ctx.usage.refresh(),
+    );
+    const tokens = await ctx.store.getTokens();
+    const content = formatUsageReport({
+      quota: ctx.usage.getQuota(),
+      quotaError: ctx.usage.getQuotaError(),
+      context: ctx.usage.getContextUsage(),
+      accountEmail: tokens?.email,
+      lang: usageLanguage(),
+    });
+    const doc = await vscode.workspace.openTextDocument({ content, language: "plaintext" });
+    await vscode.window.showTextDocument(doc, { preview: true });
   });
 
   register("geminiWeb.openWeb", async () => {

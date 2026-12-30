@@ -4,6 +4,7 @@ import { findApiModel, findWebModel, type ChatMessageLike } from "@gemini-vscode
 import { runGeminiTurn } from "./provider.js";
 import type { LocalServer } from "./server.js";
 import type { SessionStore } from "./store.js";
+import type { ContextUsageInput } from "./usage.js";
 
 /**
  * Task sessions (chatSessionsProvider proposal): resumable Gemini Web
@@ -157,7 +158,11 @@ export class GeminiTaskSessions implements vscode.Disposable {
   private disposables: vscode.Disposable[] = [];
 
   constructor(
-    private readonly deps: { sessionStore: SessionStore; server: LocalServer },
+    private readonly deps: {
+      sessionStore: SessionStore;
+      server: LocalServer;
+      onContextUsage?: (usage: ContextUsageInput) => void;
+    },
     state: StateStore,
     private readonly log: LogFn,
   ) {
@@ -329,6 +334,10 @@ export class GeminiTaskSessions implements vscode.Disposable {
           },
           onLog: (message) => this.log(`task ${id}: ${message}`),
           signal: abort.signal,
+        },
+        undefined,
+        {
+          onContext: (usage) => this.deps.onContextUsage?.(usage),
         },
       );
       emitThoughts();

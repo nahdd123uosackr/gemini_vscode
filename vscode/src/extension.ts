@@ -16,6 +16,13 @@ import { SessionStore } from "./store.js";
 import { GeminiTaskSessions } from "./taskSessions.js";
 import { TerminalHistoryService } from "./terminalHistory.js";
 import { registerReleaseUpdater } from "./updater.js";
+import {
+  contextCompactText,
+  quotaCompactText,
+  quotaTooltipMarkdown,
+  UsageService,
+  usageLanguage,
+} from "./usage.js";
 import { registerWorkspaceTools } from "./workspaceTools.js";
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -30,8 +37,10 @@ export function activate(context: vscode.ExtensionContext): void {
   const pending = new PendingEditManager(log);
   const terminal = new TerminalHistoryService(log);
   const index = new ProjectIndexService(log);
+  const usage = new UsageService(store, server, log);
   const provider = new GeminiChatProvider(store, server, log, context.globalState);
   provider.setProjectContextProvider((query) => index.contextFor(query));
+  provider.setContextUsageListener((stats) => usage.setContextUsage(stats));
 
   const editorDeps = { store, server, log, pending };
   const review = new ReviewService(editorDeps);
@@ -56,10 +65,11 @@ export function activate(context: vscode.ExtensionContext): void {
     index,
     terminal,
     provider,
+    usage,
   };
   const auth = new GeminiAuthProvider(store, () => openSignInPage(commandCtx));
   const taskSessions = new GeminiTaskSessions(
-    { sessionStore: store, server },
+    { sessionStore: store, server, onContextUsage: (stats) => usage.setContextUsage(stats) },
     context.globalState,
     log,
   );
@@ -70,6 +80,11 @@ export function activate(context: vscode.ExtensionContext): void {
     100,
   );
   statusBar.command = "geminiWeb.showMenu";
+  const usageBar = vscode.window.createStatusBarItem(
+    vscode.StatusBarAlignment.Right,
+    98,
+  );
+  usageBar.command = "geminiWeb.showUsage";
   const pendingBar = vscode.window.createStatusBarItem(
     vscode.StatusBarAlignment.Right,
     99,
@@ -88,7 +103,9 @@ export function activate(context: vscode.ExtensionContext): void {
     review,
     autoCommit,
     inlineProvider,
+    usage,
     statusBar,
+    usageBar,
     pendingBar,
     ...workspaceTools.disposables,
     { dispose: () => void server.dispose() },
@@ -118,6 +135,10 @@ export function activate(context: vscode.ExtensionContext): void {
       const tokens = await store.getTokens();
       const deep = logger.deepEnabled;
       const pendingCount = pending.count;
+      const quota = usage.getQuota();
+      const quotaError = usage.getQuotaError();
+      const context = usage.getContextUsage();
+      const lang = usageLanguage();
       const md = new vscode.MarkdownString();
       md.appendMarkdown("**Gemini Web (unofficial)**\n\n");
       md.appendMarkdown(`- Web session: ${hasSession ? "synced" : "not synced"}\n`);
@@ -132,6 +153,26 @@ export function activate(context: vscode.ExtensionContext): void {
           );
         }
       }
+      if (hasSession) {
+        if (quota) {
+          md.appendMarkdown(
+            `- Gemini quota: ${quotaCompactText(quota, lang)} (${
+              lang === "ko" ? "잔여" : "remaining"
+            })\n`,
+          );
+        } else {
+          md.appendMarkdown(
+            `- Gemini quota: ${
+              quotaError ? `unavailable — ${quotaError}` : lang === "ko" ? "확인 중…" : "checking…"
+            }\n`,
+          );
+        }
+        if (context) {
+          md.appendMarkdown(
+            `- Context: ${contextCompactText(context, lang)} · ~${Math.round(context.estimatedTokens).toLocaleString()} / ${context.maxInputTokens.toLocaleString()} tokens · ${context.promptChars.toLocaleString()} / ${context.capChars.toLocaleString()} chars (${context.modelName})\n`,
+          );
+        }
+      }
       md.appendMarkdown(`- API key: ${hasApiKey ? "set" : "not set"}\n`);
       md.appendMarkdown(
         `- Browser relay: ${server.relayConnected ? "connected" : "disconnected"}\n`,
@@ -143,11 +184,25 @@ export function activate(context: vscode.ExtensionContext): void {
       md.appendMarkdown("Click for the Gemini Web quick menu.");
       statusBar.tooltip = md;
       if (hasSession || hasApiKey) {
-        statusBar.text = `$(sparkle) Gemini Web${deep ? " $(bug)" : ""}${pendingCount > 0 ? ` $(diff) ${pendingCount}` : ""}`;
+        const ctxSuffix = hasSession && context ? ` · ${contextCompactText(context, lang)}` : "";
+        statusBar.text = `$(sparkle) Gemini Web${ctxSuffix}${deep ? " $(bug)" : ""}${pendingCount > 0 ? ` $(diff) ${pendingCount}` : ""}`;
       } else {
         statusBar.text = `$(sparkle) Gemini Web: sign in${deep ? " $(bug)" : ""}`;
       }
       statusBar.show();
+      if (hasSession) {
+        if (quota) {
+          usageBar.text = `$(dashboard) ${quotaCompactText(quota, lang)}`;
+        } else if (usage.isRefreshing()) {
+          usageBar.text = `$(dashboard) ${lang === "ko" ? "사용량 확인 중…" : "Checking usage…"}`;
+        } else {
+          usageBar.text = `$(dashboard) ${lang === "ko" ? "사용량 확인" : "Usage"}`;
+        }
+        usageBar.tooltip = quotaTooltipMarkdown(quota, quotaError, context, lang);
+        usageBar.show();
+      } else {
+        usageBar.hide();
+      }
       void vscode.commands.executeCommand("setContext", "geminiWeb.hasPendingEdits", pendingCount > 0);
       if (pendingCount > 0) {
         pendingBar.text = `$(diff) ${pendingCount} pending`;
@@ -162,7 +217,11 @@ export function activate(context: vscode.ExtensionContext): void {
   const sessionMonitor = new SessionMonitor(store, log, updateStatusBar);
   disposables.push(
     sessionMonitor,
-    store.onDidChange(updateStatusBar),
+    usage.onDidChange(updateStatusBar),
+    store.onDidChange(() => {
+      updateStatusBar();
+      void usage.ensureFresh();
+    }),
     pending.onDidChangePending(updateStatusBar),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration("geminiWeb")) {
@@ -177,7 +236,10 @@ export function activate(context: vscode.ExtensionContext): void {
     },
   );
   let statusInterval: ReturnType<typeof setInterval> | undefined;
-  statusInterval = setInterval(updateStatusBar, 30_000);
+  statusInterval = setInterval(() => {
+    updateStatusBar();
+    void usage.ensureFresh();
+  }, 30_000);
   context.subscriptions.push(...disposables);
 
   if (taskSessions.register()) {
@@ -200,6 +262,7 @@ export function activate(context: vscode.ExtensionContext): void {
       log(`Local server listening on 127.0.0.1:${port}.`);
       provider.refresh();
       updateStatusBar();
+      void usage.ensureFresh();
     })
     .catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
@@ -210,6 +273,7 @@ export function activate(context: vscode.ExtensionContext): void {
     });
   updateStatusBar();
   void sessionMonitor.check();
+  void usage.ensureFresh();
 }
 
 export function deactivate(): void {
