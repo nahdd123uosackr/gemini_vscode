@@ -1,7 +1,7 @@
 {
   "name": "gemini-web-vscode",
   "displayName": "Gemini Web for VS Code (unofficial)",
-  "version": "0.11.1",
+  "version": "0.11.2",
   "description": "Use your gemini.google.com session (Google AI Free / Pro / Ultra) as chat models in VS Code Copilot Chat. No API key needed. Unofficial; not affiliated with Google.",
   "publisher": "nahdd123uosackr",
   "license": "MIT",
@@ -397,17 +397,17 @@
         },
         "geminiWeb.models.maxInputTokens": {
           "type": "integer",
-          "default": 128000,
+          "default": 350000,
           "minimum": 1000,
           "maximum": 2000000,
-          "description": "Context size advertised to VS Code for Gemini models (default 128000). Also caps the token-derived transcript budget."
+          "description": "Context size advertised to VS Code for Gemini models (default 350000 = 35% of Helium's 1M context). Also caps the token-derived transcript budget."
         },
         "geminiWeb.models.maxOutputTokens": {
           "type": "integer",
-          "default": 16000,
+          "default": 65536,
           "minimum": 1000,
           "maximum": 2000000,
-          "description": "Maximum output tokens advertised to VS Code for Gemini models (default 16000)."
+          "description": "Maximum output tokens advertised to VS Code for Gemini models (default 65536 = full 64K output)."
         },
         "geminiWeb.tools.includeEditorTools": {
           "type": "boolean",

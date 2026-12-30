@@ -46,8 +46,8 @@ import {
 import type { LocalServer } from "./server.js";
 import type { SessionStore } from "./store.js";
 
-const DEFAULT_MAX_INPUT_TOKENS = 128_000;
-const DEFAULT_MAX_OUTPUT_TOKENS = 16_000;
+const DEFAULT_MAX_INPUT_TOKENS = 350_000;
+const DEFAULT_MAX_OUTPUT_TOKENS = 65_536;
 const DEFAULT_MAX_TRANSCRIPT_CHARS = 48_000;
 const FRESH_TOKEN_MS = 10 * 60 * 1000;
 

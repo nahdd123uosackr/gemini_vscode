@@ -151,8 +151,8 @@ Copilot Chat **Agent 모드에서는 도구 호출(tool use)도 동작합니다.
 | `geminiWeb.port` | `47831` | 루프백 로컬 서버 기본 포트 (바쁘면 다음 포트로 폴백, 확장이 자동 발견) |
 | `geminiWeb.hl` | `""` | Gemini 언어 (`""`면 계정 언어) |
 | `geminiWeb.maxTranscriptChars` | `48000` | 1회 요청에 보내는 대화 기록 최대 문자 (M365 단문 기준) |
-| `geminiWeb.models.maxInputTokens` | `128000` | VS Code에 알리는 컨텍스트 크기이자 토큰 기반 기록 예산의 상한 |
-| `geminiWeb.models.maxOutputTokens` | `16000` | VS Code에 알리는 최대 출력 토큰 |
+| `geminiWeb.models.maxInputTokens` | `350000` | VS Code에 알리는 컨텍스트 크기(Helium 1M의 35%)이자 토큰 기반 기록 예산의 상한 |
+| `geminiWeb.models.maxOutputTokens` | `65536` | VS Code에 알리는 최대 출력 토큰(64K의 100%) |
 | `geminiWeb.tools.maxAdvertised` | `20` | 프롬프트에 설명할 도구 최대 개수 (초과분도 호출은 가능) |
 | `geminiWeb.tools.maxCatalogChars` | `8000` | 프롬프트에 넣는 도구 설명·스키마 최대 문자 |
 | `geminiWeb.tools.includeEditorTools` | `true` | 에디터/호스트 도구도 설명할지 여부 |
@@ -190,6 +190,7 @@ v0.10.3은 M365 Copilot의 컨텍스트 절약 방식을 독자 구현해 적용
 - **왕복 절약(v0.10.5)**: 경로와 바꿀 문구가 이미 명확하면 읽기/검색 없이 편집 도구를 바로 호출하고, 검색이 필요하면 파일 목록만 받는 대신 일치 줄과 주변 문맥을 한 번에 받도록 안내합니다.
 - **프롬프트 경량화(v0.10.6)**: 도구 안내문의 중복 문장(셸/파일 규칙, `task_complete` 지침)을 한 곳으로 합치고, 무거운 JSON 스키마 대신 `name: 설명` + `param: <설명>` 템플릿으로 도구 목록을 렌더링해 같은 8,000자 예산에 더 많은 도구를 담습니다. 또한 짧은 간결성 지침(직접 답변·군더더기/반복 금지·짧은 요약)을 추가했습니다.
 - **M365 대비 개선 반영(v0.11.0)**: Markdown 지침과 최종 리마인더, 읽기 전 편집 확인·긴 파일 분할 작성·진단 확인·옵션 대신 기본값 변경 규칙을 추가했습니다. 기록의 도구 호출은 모델이 쓰는 펜스 형식으로 렌더링하고, `gemini_apply_edits`는 `oldText`/`newText`, `operation`, `writes`, `deletes` 등 변형을 받아 항목별 오류를 보고하며 한 번에 20개로 제한합니다. 진단 도구는 심각도 필터(`error`/`warning`/`all`)와 200개·메시지 300자 상한을 적용하고, 웹 검색은 `[cite:]` 출처를 추출해 답변에 붙입니다. 반복 생성 감지 시 턴을 안전하게 중단하며, 다중 루트(`workspaceFolder`)·신뢰된 작업 영역 전용 쓰기 도구·서브에이전트 `toolInvocationToken` 전달·커밋 `stageAll`/`paths`·터미널 출력 캡처 설정을 지원합니다.
+- **컨텍스트 기본값 조정(v0.11.2)**: Helium 모델 한도 기준으로 입력은 1M의 35%(350,000 토큰), 출력은 64K의 100%(65,536 토큰)로 VS Code에 광고하도록 기본값을 변경했습니다.
 - **완료된 도구 호출 인식 수정(v0.11.1)**: Gemini 스트리밍 스냅샷 정리 과정에서 마지막 닫는 코드펜스를 지워, 응답 끝의 `key: value`/`SEARCH·REPLACE` 도구 호출(`edit`, `grep` 등)이 "incomplete"로 오인되던 문제를 수정했습니다. 완료된 최종 스냅샷은 닫는 펜스를 보존하고, 펜스가 없더라도 구조가 완전한 헤더형·검색/치환형 호출만 허용합니다.
 - **기타 상한**: 프로젝트 자동 컨텍스트 8,000자(맵 ~2,000자, 검색 6건/40줄, 쿼리 1,500자),
   리뷰 40,000자·diff 8,000자·findings 25개, 편집기 코드 16,000자, 터미널 원본 64,000자/모델 전달
@@ -281,3 +282,5 @@ capture setting; and an explicit `hl` override for Gemini requests.
 v0.11.1 fixes trailing fenced tool calls (`edit`, `grep`, and other key:value / SEARCH-REPLACE tools)
 being reported as incomplete: completed snapshots now keep their closing fence, and unclosed header /
 edit-pair calls are accepted only when structurally complete.
+v0.11.2 changes the advertised defaults to 350,000 input tokens (35% of Helium's 1M context) and
+65,536 output tokens (100% of the 64K output cap).

@@ -64,7 +64,7 @@ export const MAX_CONTEXT_CHARS = 750_000;
 export function transcriptLimitsFor(maxInputTokens: number): TranscriptLimits {
   const base = TRANSCRIPT_LIMITS.maxContextChars + TRANSCRIPT_LIMITS.maxRequestChars;
   const tokens =
-    Number.isFinite(maxInputTokens) && maxInputTokens > 0 ? maxInputTokens : 128_000;
+    Number.isFinite(maxInputTokens) && maxInputTokens > 0 ? maxInputTokens : 350_000;
   const wanted = Math.min(tokens * CHARS_PER_TOKEN, MAX_CONTEXT_CHARS);
   if (wanted <= base) return { ...TRANSCRIPT_LIMITS };
   const scale = wanted / base;
