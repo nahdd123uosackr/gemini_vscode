@@ -13,8 +13,14 @@ import type { TerminalHistoryService } from "./terminalHistory.js";
 import type { GeminiChatProvider } from "./provider.js";
 import {
   contextCompactText,
+  formatSpan,
   formatUsageReport,
+  orderedPools,
+  poolLabel,
+  poolRemainingPercent,
+  poolUsedPercent,
   quotaCompactText,
+  tierLabel,
   usageLanguage,
   type UsageService,
 } from "./usage.js";
@@ -313,19 +319,166 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
 
   register("geminiWeb.showUsage", async () => {
     await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: "Gemini Web: checking usage…" },
+      { location: vscode.ProgressLocation.Window, title: "Gemini Web: checking usage…" },
       () => ctx.usage.refresh(),
     );
+    const lang = usageLanguage();
     const tokens = await ctx.store.getTokens();
-    const content = formatUsageReport({
-      quota: ctx.usage.getQuota(),
-      quotaError: ctx.usage.getQuotaError(),
-      context: ctx.usage.getContextUsage(),
-      accountEmail: tokens?.email,
-      lang: usageLanguage(),
+    const quota = ctx.usage.getQuota();
+    const quotaError = ctx.usage.getQuotaError();
+    const context = ctx.usage.getContextUsage();
+    const now = Date.now();
+    const items: Array<vscode.QuickPickItem & { action?: "refresh" | "copy" }> = [];
+    items.push({
+      label: lang === "ko" ? "사용한도" : "Usage quota",
+      kind: vscode.QuickPickItemKind.Separator,
     });
-    const doc = await vscode.workspace.openTextDocument({ content, language: "plaintext" });
-    await vscode.window.showTextDocument(doc, { preview: true });
+    if (quota) {
+      items.push({
+        label:
+          lang === "ko"
+            ? `${tierLabel(quota.subscriptionTier, lang)} 플랜 (${quota.subscriptionTier || "?"})`
+            : `${tierLabel(quota.subscriptionTier, lang)} plan (${quota.subscriptionTier || "?"})`,
+        description: `${tokens?.email ?? ""}${tokens?.email ? " · " : ""}${
+          lang === "ko" ? "업데이트 " : "updated "
+        }${new Date(quota.fetchedAt).toLocaleTimeString()}`,
+      });
+      for (const pool of orderedPools(quota.pools)) {
+        const used = poolUsedPercent(pool);
+        const remaining = poolRemainingPercent(pool);
+        const details: string[] = [];
+        if (pool.remainingCredits !== undefined) {
+          details.push(
+            lang === "ko"
+              ? `크레딧 ${pool.remainingCredits}`
+              : `${pool.remainingCredits} credits`,
+          );
+        }
+        if (pool.resetsAt !== undefined) {
+          const when = new Date(pool.resetsAt).toLocaleString();
+          const delta = pool.resetsAt - now;
+          if (delta > 0) {
+            details.push(
+              lang === "ko"
+                ? `초기화 ${when} (${formatSpan(delta)} 후)`
+                : `resets ${when} (in ${formatSpan(delta)})`,
+            );
+          } else {
+            details.push(
+              lang === "ko" ? `초기화 ${when} (곧)` : `resets ${when} (soon)`,
+            );
+          }
+        }
+        items.push({
+          label:
+            lang === "ko"
+              ? `${poolLabel(pool.poolType, lang)} — 잔여 ${remaining}% (사용 ${used}%)`
+              : `${poolLabel(pool.poolType, lang)} — ${remaining}% remaining (${used}% used)`,
+          description: details.join(" · "),
+        });
+      }
+    } else {
+      items.push({
+        label:
+          lang === "ko"
+            ? "사용한도 정보를 가져오지 못했습니다"
+            : "Could not fetch usage quota",
+        description: quotaError ?? "",
+      });
+    }
+    items.push({
+      label:
+        lang === "ko"
+          ? "컨텍스트 사용량 (마지막 요청)"
+          : "Context usage (last request)",
+      kind: vscode.QuickPickItemKind.Separator,
+    });
+    if (context) {
+      items.push(
+        {
+          label:
+            lang === "ko"
+              ? `컨텍스트: ${context.contextPercent.toFixed(1)}%`
+              : `Context: ${context.contextPercent.toFixed(1)}%`,
+          description: `~${Math.round(context.estimatedTokens).toLocaleString()} / ${context.maxInputTokens.toLocaleString()} tokens`,
+        },
+        {
+          label:
+            lang === "ko"
+              ? `프롬프트: ${context.promptChars.toLocaleString()} chars`
+              : `Prompt: ${context.promptChars.toLocaleString()} chars`,
+          description: `~${Math.round(context.estimatedTokens).toLocaleString()} tokens`,
+        },
+        {
+          label:
+            lang === "ko"
+              ? `문자 예산: ${context.capPercent.toFixed(1)}%`
+              : `Char budget: ${context.capPercent.toFixed(1)}%`,
+          description: `${context.promptChars.toLocaleString()} / ${context.capChars.toLocaleString()} chars`,
+        },
+        {
+          label:
+            lang === "ko"
+              ? `모델: ${context.modelName}`
+              : `Model: ${context.modelName}`,
+          description: `${context.modelId} · ${context.transport}`,
+        },
+        {
+          label:
+            lang === "ko"
+              ? `메시지 ${context.messageCount} · 시스템/도구 지침 ${context.systemChars.toLocaleString()} chars`
+              : `Messages ${context.messageCount} · system/tool instructions ${context.systemChars.toLocaleString()} chars`,
+          description: new Date(context.timestamp).toLocaleString(),
+        },
+      );
+    } else {
+      items.push({
+        label:
+          lang === "ko"
+            ? "아직 기록된 요청이 없습니다"
+            : "No request recorded yet",
+      });
+    }
+    items.push({
+      label: lang === "ko" ? "작업" : "Actions",
+      kind: vscode.QuickPickItemKind.Separator,
+    });
+    items.push(
+      {
+        label: `$(refresh) ${lang === "ko" ? "사용량 새로고침" : "Refresh usage"}`,
+        action: "refresh",
+      },
+      {
+        label: `$(copy) ${lang === "ko" ? "상세 내용 복사" : "Copy details"}`,
+        action: "copy",
+      },
+    );
+    const picked = await vscode.window.showQuickPick(items, {
+      title: lang === "ko" ? "Gemini Web 사용량 & 컨텍스트" : "Gemini Web usage & context",
+      placeHolder:
+        lang === "ko"
+          ? "사용한도와 컨텍스트 사용량"
+          : "Remaining quota and context usage",
+      matchOnDescription: true,
+    });
+    if (picked?.action === "refresh") {
+      await vscode.commands.executeCommand("geminiWeb.showUsage");
+    } else if (picked?.action === "copy") {
+      const content = formatUsageReport({
+        quota,
+        quotaError,
+        context,
+        accountEmail: tokens?.email,
+        lang,
+        now,
+      });
+      await vscode.env.clipboard.writeText(content);
+      void vscode.window.showInformationMessage(
+        lang === "ko"
+          ? "사용량 상세 내용을 클립보드에 복사했습니다."
+          : "Usage details copied to clipboard.",
+      );
+    }
   });
 
   register("geminiWeb.openWeb", async () => {

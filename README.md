@@ -144,7 +144,7 @@ Copilot Chat **Agent 모드에서는 도구 호출(tool use)도 동작합니다.
 - **딥 디버그/로그**: `geminiWeb.debug.deep` 토글 시 상세 추적을 메모리 로그에 기록(비밀값 마스킹),
   **Export Log**로 `.txt` 저장, **Clear Log**로 비우기. 상태바에 `$(bug)` 표시.
 - **토큰 상태**: **Token Status** 문서에서 relay/세션/만료/토큰 캡처 시각/API 키/인덱스/모델 상태 확인.
-- **사용량·컨텍스트 확인(v0.11.5)**: 상태바에 Gemini 웹 계정의 **5시간·주간 한도 잔여량**(`$(dashboard) 5h 잔여 …% · 주간 잔여 …%`)과 마지막 요청의 **컨텍스트 사용량**(`ctx …%`)을 표시합니다. 상태바 사용량 항목을 클릭하거나 빠른 메뉴의 **Show Usage & Context**를 실행하면 현재 사용률·잔여율·초기화 시각·크레딧, 마지막 요청의 모델·프롬프트 문자/추정 토큰·모델 컨텍스트 대비 비율·`maxTranscriptChars` 예산 사용률을 문서로 보여줍니다. 한도는 `gemini.google.com/usage` 페이지에 내장된 `getUsageInfo` 데이터를 Chrome relay(또는 직접 HTTP)로 읽어오며 5분간 캐시합니다.
+- **사용량·컨텍스트 확인(v0.11.5)**: 상태바에 Gemini 웹 계정의 **5시간·주간 한도 잔여량**(`$(dashboard) 5h 잔여 …% · 주간 잔여 …%`)과 마지막 요청의 **컨텍스트 사용량**(`ctx …%`)을 표시합니다. 상태바 사용량 항목을 클릭하거나 빠른 메뉴의 **Show Usage & Context**를 실행하면 현재 사용률·잔여율·초기화 시각·크레딧, 마지막 요청의 모델·프롬프트 문자/추정 토큰·모델 컨텍스트 대비 비율·`maxTranscriptChars` 예산 사용률을 QuickPick 패널로 보여줍니다(텍스트 에디터를 열지 않음). 상세 내용 복사·새로고침 작업도 QuickPick 하단에서 실행할 수 있습니다. 한도는 `gemini.google.com/usage` 페이지에 내장된 `getUsageInfo` 데이터를 Chrome relay(또는 직접 HTTP)로 읽어오며 5분간 캐시합니다.
 
 ## 모델
 
@@ -205,7 +205,8 @@ v0.10.3은 M365 Copilot의 컨텍스트 절약 방식을 독자 구현해 적용
 - **M365 대비 개선 반영(v0.11.0)**: Markdown 지침과 최종 리마인더, 읽기 전 편집 확인·긴 파일 분할 작성·진단 확인·옵션 대신 기본값 변경 규칙을 추가했습니다. 기록의 도구 호출은 모델이 쓰는 펜스 형식으로 렌더링하고, `gemini_apply_edits`는 `oldText`/`newText`, `operation`, `writes`, `deletes` 등 변형을 받아 항목별 오류를 보고하며 한 번에 20개로 제한합니다. 진단 도구는 심각도 필터(`error`/`warning`/`all`)와 200개·메시지 300자 상한을 적용하고, 웹 검색은 `[cite:]` 출처를 추출해 답변에 붙입니다. 반복 생성 감지 시 턴을 안전하게 중단하며, 다중 루트(`workspaceFolder`)·신뢰된 작업 영역 전용 쓰기 도구·서브에이전트 `toolInvocationToken` 전달·커밋 `stageAll`/`paths`·터미널 출력 캡처 설정을 지원합니다.
 - **호스트 미제공 도구 호출 오류 수정(v0.11.3)**: 호스트가 `options.tools`로 전달하지 않은 자체 도구를 프롬프트에 강제로 추가하던 동작을 제거했습니다. 이 때문에 모델이 `gemini_get_diagnostics` 등을 호출하면 호스트가 `Tool not found`를 반환하고 모델이 "등록되어 있지 않다"고 답하던 문제를 해결했습니다. 또한 `copilot_getErrors` 같은 편집기 진단 도구를 진단 능력으로 인식합니다.
 - **GitHub Releases 기반 업데이트(v0.11.4)**: VS Code 확장에 자동·수동 업데이트 확인을 추가했습니다. GitHub Releases의 최신 `gemini-web-vscode.vsix`를 내려받아 VS Code CLI로 설치하고 창 다시 로드(Reload Window)를 안내하며, `geminiWeb.update.autoCheck` 설정과 `Gemini Web: Check for Updates (GitHub Releases)` 명령을 제공합니다. Chrome 확장 팝업에도 최신 릴리스 확인·ZIP 다운로드 UI를 추가했습니다.
-- **사용량·컨텍스트 표시(v0.11.5)**: Gemini 웹 계정의 사용한도 잔여량(5시간·주간·일일 한도)과 마지막 요청의 컨텍스트 크기 사용량을 상태바·툴팁·**Show Usage & Context** 문서·빠른 메뉴에 표시합니다. Chrome 확장이 `/usage` 페이지의 `getUsageInfo`를 파싱해 relay로 전달하며, 직접 HTTP 조회도 지원합니다.
+- **사용량·컨텍스트 표시(v0.11.5)**: Gemini 웹 계정의 사용한도 잔여량(5시간·주간·일일 한도)과 마지막 요청의 컨텍스트 크기 사용량을 상태바·툴팁·**Show Usage & Context**·빠른 메뉴에 표시합니다. Chrome 확장이 `/usage` 페이지의 `getUsageInfo`를 파싱해 relay로 전달하며, 직접 HTTP 조회도 지원합니다.
+- **사용량 상세 QuickPick(v0.11.6)**: **Show Usage & Context**가 텍스트 에디터 문서를 여는 대신 QuickPick 패널로 사용한도·컨텍스트 상세를 표시합니다. 패널 하단에서 새로고침과 상세 내용 복사를 실행할 수 있습니다.
 - **컨텍스트 기본값 조정(v0.11.2)**: Helium 모델 한도 기준으로 입력은 1M의 35%(350,000 토큰), 출력은 64K의 100%(65,536 토큰)로 VS Code에 광고하도록 기본값을 변경했습니다.
 - **완료된 도구 호출 인식 수정(v0.11.1)**: Gemini 스트리밍 스냅샷 정리 과정에서 마지막 닫는 코드펜스를 지워, 응답 끝의 `key: value`/`SEARCH·REPLACE` 도구 호출(`edit`, `grep` 등)이 "incomplete"로 오인되던 문제를 수정했습니다. 완료된 최종 스냅샷은 닫는 펜스를 보존하고, 펜스가 없더라도 구조가 완전한 헤더형·검색/치환형 호출만 허용합니다.
 - **기타 상한**: 프로젝트 자동 컨텍스트 8,000자(맵 ~2,000자, 검색 6건/40줄, 쿼리 1,500자),
@@ -314,3 +315,5 @@ quick menu and "Show Usage & Context" command show used/remaining percentages, r
 prompt chars/estimated tokens against the advertised model context and transcript char budget. The
 Chrome companion fetches and parses the `getUsageInfo` payload embedded in `gemini.google.com/usage`
 and returns it over the loopback relay, with a direct HTTP fallback and a 5-minute cache.
+v0.11.6 shows the usage/context details in a QuickPick panel instead of opening a text editor
+document, with Refresh and Copy details actions at the bottom.
