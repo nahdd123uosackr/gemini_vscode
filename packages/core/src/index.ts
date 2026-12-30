@@ -13,3 +13,4 @@ export * from "./relay.js";
 export * from "./request.js";
 export * from "./token.js";
 export * from "./tools.js";
+export * from "./update.js";

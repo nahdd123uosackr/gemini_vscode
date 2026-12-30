@@ -26,6 +26,21 @@
       <div class="row">
         <button id="signout-google" type="button" class="danger" data-i18n="popupSignOutGoogle">Sign out of Google</button>
       </div>
+      <section class="update-block">
+        <div class="section-title">
+          <span data-i18n="popupUpdateTitle">Updates</span>
+          <span id="version"></span>
+        </div>
+        <div id="update-status" class="update-status" role="status"></div>
+        <div class="row">
+          <button id="download-update" type="button" class="primary" data-i18n="popupDownloadUpdate" hidden>Download update</button>
+        </div>
+        <div class="row">
+          <button id="check-update" type="button" data-i18n="popupCheckUpdate">Check GitHub Releases</button>
+          <button id="open-releases" type="button" data-i18n="popupOpenReleases">Release page</button>
+        </div>
+        <p class="hint" data-i18n="popupUpdateHint">Unpacked Chrome extensions cannot replace themselves. Download the latest ZIP from GitHub Releases, extract it over this extension folder, then click Reload in chrome://extensions.</p>
+      </section>
       <p class="hint" data-i18n="popupHint">
         No pairing setup: keep VS Code running and the session syncs automatically.
       </p>

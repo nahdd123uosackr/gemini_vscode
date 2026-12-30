@@ -111,5 +111,38 @@
   },
   "popupSignOutFailed": {
     "message": "Sign-out failed:"
+  },
+  "popupUpdateTitle": {
+    "message": "Updates"
+  },
+  "popupCheckUpdate": {
+    "message": "Check GitHub Releases"
+  },
+  "popupOpenReleases": {
+    "message": "Release page"
+  },
+  "popupUpdateChecking": {
+    "message": "Checking GitHub Releases…"
+  },
+  "popupUpdateAvailable": {
+    "message": "Update available:"
+  },
+  "popupUpdateUpToDate": {
+    "message": "Up to date."
+  },
+  "popupUpdateFailed": {
+    "message": "Update check failed:"
+  },
+  "popupDownloadUpdate": {
+    "message": "Download update"
+  },
+  "popupDownloadingUpdate": {
+    "message": "Downloading update…"
+  },
+  "popupUpdateDownloaded": {
+    "message": "Downloaded. Extract the ZIP over the extension folder, then reload it in chrome://extensions."
+  },
+  "popupUpdateHint": {
+    "message": "Unpacked Chrome extensions cannot replace themselves. Download the latest ZIP from GitHub Releases, extract it over this extension folder, then click Reload in chrome://extensions."
   }
 }

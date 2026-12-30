@@ -1,16 +1,22 @@
 import {
   buildGenerateRequest,
+  CHROME_ZIP_ASSET,
   deltaFromSnapshot,
   extractEvents,
   extractInitTokens,
   FrameParser,
   GeminiWebError,
   geminiInitUrl,
+  GITHUB_LATEST_RELEASE_API,
+  GITHUB_RELEASES_URL,
   isGeminiServerHealth,
+  isNewerVersion,
   locateGeminiServer,
   messageForErrorCode,
   parseGoogleAccounts,
+  parseLatestRelease,
   pickSessionCookies,
+  releaseAssetUrl,
   randomUuid,
   RELAY_FIRST_RESPONSE_TIMEOUT_MS,
   RELAY_IDLE_TIMEOUT_MS,
@@ -799,6 +805,49 @@ async function renewSessionIfNeeded(expiresAt: number | undefined): Promise<void
   }
 }
 
+interface BrowserReleaseInfo {
+  ok: boolean;
+  current: string;
+  latestTag?: string;
+  latestVersion?: string;
+  updateAvailable?: boolean;
+  zipUrl?: string;
+  releaseUrl?: string;
+  error?: string;
+}
+
+async function checkBrowserUpdate(): Promise<BrowserReleaseInfo> {
+  const current = chrome.runtime.getManifest().version;
+  try {
+    const response = await fetch(GITHUB_LATEST_RELEASE_API, {
+      headers: {
+        Accept: "application/vnd.github+json",
+        "User-Agent": "gemini-web-chrome-updater",
+        "X-GitHub-Api-Version": "2022-11-28",
+      },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok) throw new Error(`GitHub API returned HTTP ${response.status}`);
+    const release = parseLatestRelease(await response.json());
+    if (!release) throw new Error("Latest GitHub release has no valid version tag.");
+    return {
+      ok: true,
+      current,
+      latestTag: release.tag,
+      latestVersion: release.version,
+      updateAvailable: isNewerVersion(release.version, current),
+      zipUrl: releaseAssetUrl(release, CHROME_ZIP_ASSET) ?? "",
+      releaseUrl: release.htmlUrl || GITHUB_RELEASES_URL,
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      current,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
 async function heartbeat(): Promise<void> {
   const sync = await syncCookies();
   if (sync.ok) {
@@ -955,6 +1004,36 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           error: error instanceof Error ? error.message : String(error),
         });
       }
+      return;
+    }
+    if (message?.type === "checkForUpdates") {
+      sendResponse(await checkBrowserUpdate());
+      return;
+    }
+    if (message?.type === "downloadUpdate") {
+      const info = await checkBrowserUpdate();
+      if (!info.ok || !info.updateAvailable || !info.zipUrl) {
+        sendResponse({ ok: false, error: info.error ?? "No newer release is available." });
+        return;
+      }
+      try {
+        const downloadId = await chrome.downloads.download({
+          url: info.zipUrl,
+          filename: `gemini-web-chrome-${info.latestVersion}.zip`,
+          saveAs: false,
+        });
+        sendResponse({ ok: true, downloadId, version: info.latestVersion });
+      } catch (error) {
+        sendResponse({
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      return;
+    }
+    if (message?.type === "openReleases") {
+      await chrome.tabs.create({ url: GITHUB_RELEASES_URL });
+      sendResponse({ ok: true });
       return;
     }
     if (message?.type === "getStatus") {

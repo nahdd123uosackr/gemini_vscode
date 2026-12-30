@@ -195,3 +195,53 @@ button.account:disabled {
   color: #80868b;
   line-height: 1.45;
 }
+
+.update-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-top: 1px solid #8883;
+  padding-top: 10px;
+}
+
+#version {
+  margin-left: 6px;
+  font-weight: 500;
+  color: #5f6368;
+}
+
+.update-status {
+  min-height: 17px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #5f6368;
+}
+
+.update-status[data-state="available"] {
+  color: #188038;
+  font-weight: 600;
+}
+
+.update-status[data-state="error"] {
+  color: #d93025;
+}
+
+button[hidden],
+[hidden] {
+  display: none !important;
+}
+
+@media (prefers-color-scheme: dark) {
+  #version,
+  .update-status {
+    color: #bdc1c6;
+  }
+
+  .update-status[data-state="available"] {
+    color: #81c995;
+  }
+
+  .update-status[data-state="error"] {
+    color: #f28b82;
+  }
+}

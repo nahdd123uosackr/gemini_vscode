@@ -83,6 +83,14 @@ import {
   extractSymbols,
   extractImports,
   resolveImportPath,
+  compareVersions,
+  normalizeVersion,
+  isNewerVersion,
+  parseLatestRelease,
+  releaseAssetUrl,
+  GITHUB_RELEASES_URL,
+  VSCODE_VSIX_ASSET,
+  CHROME_ZIP_ASSET,
 } from "../dist/index.js";
 
 function frame(parts) {
@@ -1795,4 +1803,52 @@ test("unclosed key:value and SEARCH/REPLACE calls parse only when complete", () 
   const write = decode("```write_file\npath: a.txt\nhello");
   assert.equal(write.calls.length, 0);
   assert.equal(write.incomplete, "write_file");
+});
+
+
+test("GitHub release version helpers compare dotted versions", () => {
+  assert.equal(normalizeVersion("v0.11.4"), "0.11.4");
+  assert.equal(normalizeVersion("0.11.4"), "0.11.4");
+  assert.equal(normalizeVersion("not-a-version"), null);
+  assert.ok(compareVersions("0.11.4", "0.11.3") > 0);
+  assert.ok(compareVersions("0.11.10", "0.11.9") > 0);
+  assert.ok(compareVersions("v1.0", "1.0.0") === 0);
+  assert.ok(isNewerVersion("v0.11.4", "0.11.3"));
+  assert.ok(!isNewerVersion("v0.11.3", "0.11.3"));
+  assert.ok(!isNewerVersion("v0.11.2", "0.11.3"));
+});
+
+test("parseLatestRelease extracts version and assets with download fallback", () => {
+  const release = parseLatestRelease({
+    tag_name: "v0.12.0",
+    name: "v0.12.0",
+    html_url: "https://github.com/nahdd123uosackr/gemini_vscode/releases/tag/v0.12.0",
+    published_at: "2026-12-30T00:00:00Z",
+    assets: [
+      {
+        name: VSCODE_VSIX_ASSET,
+        browser_download_url:
+          "https://github.com/nahdd123uosackr/gemini_vscode/releases/download/v0.12.0/gemini-web-vscode.vsix",
+        size: 1234,
+      },
+    ],
+  });
+  assert.ok(release);
+  assert.equal(release.tag, "v0.12.0");
+  assert.equal(release.version, "0.12.0");
+  assert.equal(release.assets.length, 1);
+  assert.equal(
+    releaseAssetUrl(release, VSCODE_VSIX_ASSET),
+    "https://github.com/nahdd123uosackr/gemini_vscode/releases/download/v0.12.0/gemini-web-vscode.vsix",
+  );
+  assert.equal(
+    releaseAssetUrl(release, CHROME_ZIP_ASSET),
+    "https://github.com/nahdd123uosackr/gemini_vscode/releases/download/v0.12.0/gemini-web-chrome.zip",
+  );
+  assert.equal(parseLatestRelease({ tag_name: "nightly", assets: [] }), null);
+  assert.equal(parseLatestRelease(null), null);
+  assert.equal(
+    parseLatestRelease({ tag_name: "v1.0.0" }).htmlUrl,
+    `${GITHUB_RELEASES_URL}/tag/v1.0.0`,
+  );
 });

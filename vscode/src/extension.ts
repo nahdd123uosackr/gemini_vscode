@@ -15,6 +15,7 @@ import { SessionMonitor } from "./sessionMonitor.js";
 import { SessionStore } from "./store.js";
 import { GeminiTaskSessions } from "./taskSessions.js";
 import { TerminalHistoryService } from "./terminalHistory.js";
+import { registerReleaseUpdater } from "./updater.js";
 import { registerWorkspaceTools } from "./workspaceTools.js";
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -106,6 +107,7 @@ export function activate(context: vscode.ExtensionContext): void {
     ...registerEditorCodeActions(editorDeps),
     registerChatParticipant({ store, server, log, terminal }),
     ...registerCommands(commandCtx),
+    ...registerReleaseUpdater(context, log),
   ];
 
   const updateStatusBar = (): void => {

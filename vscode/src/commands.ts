@@ -156,6 +156,7 @@ async function showQuickMenu(ctx: CommandContext): Promise<void> {
     { label: "$(refresh) Rebuild Project Index", action: "geminiWeb.rebuildProjectIndex" },
     { label: "$(sync) Update Models / Clear Model Warnings", action: "geminiWeb.refreshModels" },
     { label: "Diagnostics", kind: vscode.QuickPickItemKind.Separator },
+    { label: "$(cloud-download) Check for Updates (GitHub Releases)", action: "geminiWeb.checkForUpdates" },
     { label: "$(bug) Toggle Deep Debug Mode", action: "geminiWeb.toggleDeepDebug" },
     { label: "$(output) Show Log", action: "geminiWeb.showLog" },
     { label: "$(save) Export Log (.txt)", action: "geminiWeb.exportLog" },

@@ -202,6 +202,129 @@ async function refreshStatus(): Promise<void> {
   statusEl.dataset.ok = ok ? "true" : "false";
 }
 
+interface UpdateReply {
+  ok: boolean;
+  current: string;
+  latestTag?: string;
+  latestVersion?: string;
+  updateAvailable?: boolean;
+  zipUrl?: string;
+  releaseUrl?: string;
+  error?: string;
+}
+
+const UPDATE_CACHE_KEY = "gw_updateCheck";
+const UPDATE_CACHE_MS = 6 * 60 * 60 * 1000;
+let checkingUpdate = false;
+
+function setUpdateStatus(message: string, state: string): void {
+  const status = el<HTMLDivElement>("update-status");
+  status.textContent = message;
+  status.dataset.state = state;
+}
+
+function renderUpdateReply(reply: UpdateReply, currentVersion: string): void {
+  const current = reply.current || currentVersion;
+  el<HTMLSpanElement>("version").textContent = `v${current}`;
+  const download = el<HTMLButtonElement>("download-update");
+  download.hidden = true;
+  if (!reply.ok) {
+    setUpdateStatus(
+      `${chrome.i18n.getMessage("popupUpdateFailed")} ${reply.error ?? "unknown error"}`,
+      "error",
+    );
+    return;
+  }
+  if (reply.updateAvailable) {
+    setUpdateStatus(
+      `${chrome.i18n.getMessage("popupUpdateAvailable")} ${reply.latestTag ?? reply.latestVersion ?? ""}`,
+      "available",
+    );
+    download.hidden = false;
+  } else {
+    setUpdateStatus(chrome.i18n.getMessage("popupUpdateUpToDate"), "ok");
+  }
+}
+
+async function checkForUpdates(manual: boolean): Promise<void> {
+  if (checkingUpdate) return;
+  checkingUpdate = true;
+  const checkButton = el<HTMLButtonElement>("check-update");
+  const downloadButton = el<HTMLButtonElement>("download-update");
+  checkButton.disabled = true;
+  const current = chrome.runtime.getManifest().version;
+  el<HTMLSpanElement>("version").textContent = `v${current}`;
+  try {
+    if (!manual) {
+      const stored = await chrome.storage.local.get(UPDATE_CACHE_KEY);
+      const cache = stored[UPDATE_CACHE_KEY] as
+        | { at?: number; reply?: UpdateReply }
+        | undefined;
+      if (
+        cache?.reply?.ok &&
+        cache.reply.current === current &&
+        typeof cache.at === "number" &&
+        Date.now() - cache.at < UPDATE_CACHE_MS
+      ) {
+        renderUpdateReply(cache.reply, current);
+        return;
+      }
+    }
+    setUpdateStatus(chrome.i18n.getMessage("popupUpdateChecking"), "checking");
+    downloadButton.hidden = true;
+    const reply = (await chrome.runtime.sendMessage({
+      type: "checkForUpdates",
+    })) as UpdateReply;
+    renderUpdateReply(reply, current);
+    if (reply.ok) {
+      await chrome.storage.local.set({ [UPDATE_CACHE_KEY]: { at: Date.now(), reply } });
+    }
+  } catch (error) {
+    setUpdateStatus(
+      `${chrome.i18n.getMessage("popupUpdateFailed")} ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+      "error",
+    );
+  } finally {
+    checkingUpdate = false;
+    checkButton.disabled = false;
+  }
+}
+
+function setupUpdateButtons(): void {
+  el<HTMLButtonElement>("check-update").addEventListener("click", () => {
+    void checkForUpdates(true);
+  });
+  el<HTMLButtonElement>("open-releases").addEventListener("click", () => {
+    void chrome.runtime.sendMessage({ type: "openReleases" });
+  });
+  el<HTMLButtonElement>("download-update").addEventListener("click", () => {
+    void (async () => {
+      const button = el<HTMLButtonElement>("download-update");
+      button.disabled = true;
+      setUpdateStatus(chrome.i18n.getMessage("popupDownloadingUpdate"), "checking");
+      try {
+        const reply = (await chrome.runtime.sendMessage({
+          type: "downloadUpdate",
+        })) as { ok: boolean; error?: string };
+        if (!reply.ok) throw new Error(reply.error ?? "download failed");
+        setUpdateStatus(chrome.i18n.getMessage("popupUpdateDownloaded"), "ok");
+        button.hidden = true;
+      } catch (error) {
+        setUpdateStatus(
+          `${chrome.i18n.getMessage("popupUpdateFailed")} ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+          "error",
+        );
+      } finally {
+        button.disabled = false;
+      }
+    })();
+  });
+}
+
 function setupSignOutButton(): void {
   const button = el<HTMLButtonElement>("signout-google");
   let armed = false;
@@ -251,7 +374,9 @@ function setupSignOutButton(): void {
 
 async function init(): Promise<void> {
   setupSignOutButton();
+  setupUpdateButtons();
   localize();
+  el<HTMLSpanElement>("version").textContent = `v${chrome.runtime.getManifest().version}`;
   el<HTMLButtonElement>("add-account").addEventListener("click", () => {
     void chrome.runtime.sendMessage({ type: "openAccountChooser" });
   });
@@ -282,6 +407,7 @@ async function init(): Promise<void> {
     })();
   });
   await Promise.all([refreshAccounts(), refreshStatus()]);
+  void checkForUpdates(false);
 }
 
 void init();

@@ -1,7 +1,7 @@
 {
   "name": "gemini-web-vscode",
   "displayName": "Gemini Web for VS Code (unofficial)",
-  "version": "0.11.3",
+  "version": "0.11.4",
   "description": "Use your gemini.google.com session (Google AI Free / Pro / Ultra) as chat models in VS Code Copilot Chat. No API key needed. Unofficial; not affiliated with Google.",
   "publisher": "nahdd123uosackr",
   "license": "MIT",
@@ -328,6 +328,12 @@
         "command": "geminiWeb.undoLastAgentEdit",
         "title": "Undo Last Kept Agent Batch",
         "category": "Gemini Web"
+      },
+      {
+        "command": "geminiWeb.checkForUpdates",
+        "title": "Check for Updates (GitHub Releases)",
+        "category": "Gemini Web",
+        "icon": "$(cloud-download)"
       }
     ],
     "walkthroughs": [
@@ -447,6 +453,11 @@
           "type": "boolean",
           "default": false,
           "description": "Deep debug mode: record detailed request/response traces in the in-memory log (secrets are redacted). Toggle with \u201cGemini Web: Toggle Deep Debug Mode\u201d; export with \u201cExport Log\u201d."
+        },
+        "geminiWeb.update.autoCheck": {
+          "type": "boolean",
+          "default": true,
+          "description": "Check GitHub Releases once a day for a newer unofficial release and offer to download and install its VSIX. This extension is not published to the VS Code Marketplace, so updates come directly from GitHub Releases."
         },
         "geminiWeb.language": {
           "type": "string",
