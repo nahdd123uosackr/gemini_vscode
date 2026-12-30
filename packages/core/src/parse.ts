@@ -50,11 +50,16 @@ const CARD_CONTENT_RE = /^https?:\/\/googleusercontent\.com\/card_content\/\d+/;
 const ARTIFACTS_RE = /https?:\/\/googleusercontent\.com\/(?:\w+\/)*\d+\n*/g;
 const FLICKER_ESC_RE = /\\+[`*_~].*$/;
 
-/** Remove Gemini's temporary markdown-escape flicker and attachment URLs. */
-export function cleanText(raw: string): string {
+/**
+ * Remove Gemini's temporary markdown-escape flicker and attachment URLs.
+ * Streaming snapshots may end with a transient closing fence artifact, but a
+ * completed snapshot keeps its closing fence so trailing fenced tool calls are
+ * recognized as complete instead of cut off.
+ */
+export function cleanText(raw: string, completed = false): string {
   if (!raw) return "";
   let text = raw.replace(ARTIFACTS_RE, "");
-  if (text.endsWith("\n```")) text = text.slice(0, -4);
+  if (!completed && text.endsWith("\n```")) text = text.slice(0, -4);
   return text.replace(FLICKER_ESC_RE, "");
 }
 
@@ -187,11 +192,12 @@ function parseCandidate(candidate: unknown): CandidateSnapshot | undefined {
     text = asString(getPath(candidate, [22, 0])) || text;
   }
   const richContent = getPath(candidate, [12]);
+  const completed = getPath(candidate, [8, 0]) === 2;
   return {
     rcid,
-    text: cleanText(text),
-    thoughts: cleanText(asString(getPath(candidate, [37, 0, 0]))),
-    completed: getPath(candidate, [8, 0]) === 2,
+    text: cleanText(text, completed),
+    thoughts: cleanText(asString(getPath(candidate, [37, 0, 0])), completed),
+    completed,
     citations: extractCitations(getField(richContent, 43)),
   };
 }

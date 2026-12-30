@@ -31,6 +31,7 @@ export interface ToolParameterSpec {
 export interface FencedToolSpec {
   name: string;
   types: Record<string, string>;
+  required?: string[];
   header: string[];
   body?: string;
   editPair?: { search: string; replace: string };
@@ -172,12 +173,14 @@ function schemaParameters(schema: unknown): ToolParameterSpec[] {
 function deriveFencedSpec(entry: ToolCatalogEntry, params: ToolParameterSpec[]): FencedToolSpec {
   const types = Object.fromEntries(params.map((parameter) => [parameter.name, parameter.type]));
   const names = params.map((parameter) => parameter.name);
+  const required = params.filter((parameter) => parameter.required).map((parameter) => parameter.name);
   const search = names.find((param) => SEARCH_NAMES.has(normalizeName(param)));
   const replace = names.find((param) => REPLACE_NAMES.has(normalizeName(param)));
   if (search && replace) {
     return {
       name: entry.name,
       types,
+      required,
       header: names.filter((param) => param !== search && param !== replace),
       editPair: { search, replace },
     };
@@ -191,6 +194,7 @@ function deriveFencedSpec(entry: ToolCatalogEntry, params: ToolParameterSpec[]):
   return {
     name: entry.name,
     types,
+    required,
     header: names.filter((param) => param !== body),
     ...(body ? { body } : {}),
   };
@@ -1286,6 +1290,18 @@ export class ToolCallDecoder {
           } catch {
             input = null;
           }
+        }
+      } else if (spec && (spec.editPair || !spec.body)) {
+        // A completed key:value or SEARCH/REPLACE call may lose its closing
+        // fence in snapshot cleanup. Accept it only when structurally complete
+        // (required headers present, REPLACE terminator found); never accept an
+        // unclosed body-style write whose content could be truncated.
+        const parsed = parseFencedBody(spec, body);
+        if (
+          parsed &&
+          (spec.required ?? []).every((name) => name in parsed)
+        ) {
+          input = parsed;
         }
       }
     } else if (target.shell && shellSpec) {

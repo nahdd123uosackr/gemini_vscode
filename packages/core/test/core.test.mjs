@@ -1664,3 +1664,135 @@ test("buildGenerateRequest honors an explicit hl override", () => {
   const inner = JSON.parse(outer[1]);
   assert.deepEqual(inner[1], ["ko"]);
 });
+
+test("completed snapshots keep their closing fence for trailing key:value calls", async () => {
+  const callText =
+    "파일에서 설치 위치를 찾아보겠습니다.\n\n```grep\npattern: 설치 위치\npath: pdf-ocr.md\n```";
+  const body = ")]}'\n" + frame([part([candidate(callText, "", true)])]);
+  const events = parseResponseText(body);
+  assert.equal(events.at(-1).candidates[0].text, callText);
+
+  const catalog = buildToolCatalog([
+    {
+      name: "grep",
+      description: "Search files",
+      inputSchema: {
+        type: "object",
+        properties: {
+          pattern: { type: "string" },
+          path: { type: "string" },
+          glob: { type: "string" },
+        },
+        required: ["pattern"],
+      },
+    },
+    {
+      name: "edit",
+      description: "Edit a file",
+      inputSchema: {
+        type: "object",
+        properties: {
+          file_path: { type: "string" },
+          old_string: { type: "string" },
+          new_string: { type: "string" },
+        },
+        required: ["file_path", "old_string", "new_string"],
+      },
+    },
+  ]);
+  const texts = [];
+  const calls = [];
+  const decoder = new ToolCallDecoder(
+    catalog.callable,
+    (delta) => texts.push(delta),
+    (call) => calls.push(call),
+    catalog.fenced,
+  );
+  const fetchFn = async () =>
+    new Response(body, { status: 200, headers: { "Content-Type": "text/plain" } });
+  await streamGeminiWeb({
+    fetchFn,
+    cookies: { "__Secure-1PSID": "x" },
+    tokens: { at: "AT", bl: "BL", hl: "en" },
+    model: findWebModel("gemini-3-flash"),
+    prompt: "edit",
+    callbacks: { onText: (delta) => decoder.push(delta) },
+  });
+  decoder.finish();
+  assert.equal(calls.length, 1, texts.join(""));
+  assert.equal(calls[0].name, "grep");
+  assert.deepEqual(calls[0].input, { pattern: "설치 위치", path: "pdf-ocr.md" });
+  assert.equal(decoder.incompleteCall, null);
+});
+
+test("unclosed key:value and SEARCH/REPLACE calls parse only when complete", () => {
+  const catalog = buildToolCatalog([
+    {
+      name: "grep",
+      description: "Search files",
+      inputSchema: {
+        type: "object",
+        properties: { pattern: { type: "string" }, path: { type: "string" } },
+        required: ["pattern"],
+      },
+    },
+    {
+      name: "edit",
+      description: "Edit a file",
+      inputSchema: {
+        type: "object",
+        properties: {
+          file_path: { type: "string" },
+          old_string: { type: "string" },
+          new_string: { type: "string" },
+        },
+        required: ["file_path", "old_string", "new_string"],
+      },
+    },
+    {
+      name: "write_file",
+      description: "Write a file",
+      inputSchema: {
+        type: "object",
+        properties: { path: { type: "string" }, content: { type: "string" } },
+        required: ["path", "content"],
+      },
+    },
+  ]);
+  const decode = (text) => {
+    const decoder = new ToolCallDecoder(
+      catalog.callable,
+      () => undefined,
+      (call) => calls.push(call),
+      catalog.fenced,
+    );
+    const calls = [];
+    decoder.push(text);
+    decoder.finish();
+    return { calls, incomplete: decoder.incompleteCall };
+  };
+  const grep = decode("```grep\npattern: 설치 위치\npath: pdf-ocr.md");
+  assert.equal(grep.calls.length, 1);
+  assert.deepEqual(grep.calls[0].input, { pattern: "설치 위치", path: "pdf-ocr.md" });
+  const missingRequired = decode("```grep\npath: pdf-ocr.md");
+  assert.equal(missingRequired.calls.length, 0);
+  assert.equal(missingRequired.incomplete, "grep");
+  const edit = decode(
+    "```edit\nfile_path: pdf-ocr.md\n<<<<<<< SEARCH\n설치 위치\n=======\n설치 장소\n>>>>>>> REPLACE",
+  );
+  assert.equal(edit.calls.length, 1);
+  assert.deepEqual(edit.calls[0].input, {
+    file_path: "pdf-ocr.md",
+    old_string: "설치 위치",
+    new_string: "설치 장소",
+  });
+  const cutEdit = decode(
+    "```edit\nfile_path: pdf-ocr.md\n<<<<<<< SEARCH\n설치 위치\n=======\n설치 장소",
+  );
+  assert.equal(cutEdit.calls.length, 0);
+  assert.equal(cutEdit.incomplete, "edit");
+  // Body-style writes must not be accepted without a closing fence (truncation risk).
+  const write = decode("```write_file\npath: a.txt\nhello");
+  assert.equal(write.calls.length, 0);
+  assert.equal(write.incomplete, "write_file");
+});
