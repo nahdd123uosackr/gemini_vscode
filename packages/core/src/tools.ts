@@ -237,7 +237,7 @@ function classifyCapability(entry: ToolCatalogEntry): string {
   if (entry.name === "task_complete") return "control";
   const n = normalizeName(entry.name);
   if (/terminal|runshell|bash|shell|exec|command|powershell|cmd/.test(n)) return "terminal";
-  if (/diagnostic|problems/.test(n)) return "diagnostics";
+  if (/diagnostic|problems|geterrors/.test(n)) return "diagnostics";
   if (/applypatch|editfiles|editfile|writefile|createfile|edit|replace|patch|write|create/.test(n)) {
     return "edit";
   }

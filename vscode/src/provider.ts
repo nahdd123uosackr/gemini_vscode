@@ -233,7 +233,6 @@ export class GeminiChatProvider
   private readonly emitter = new vscode.EventEmitter<void>();
   readonly onDidChangeLanguageModelChatInformation = this.emitter.event;
 
-  private extraToolsProvider: () => readonly vscode.LanguageModelToolInformation[] = () => [];
   private projectContextProvider: ProjectContextProvider = () => "";
   /** The service refused a long prompt once; keep future requests on short budgets. */
   private shortPromptsOnly = false;
@@ -256,10 +255,6 @@ export class GeminiChatProvider
       }
     }
     store.onDidChange(() => this.refresh());
-  }
-
-  setExtraToolsProvider(provider: () => readonly vscode.LanguageModelToolInformation[]): void {
-    this.extraToolsProvider = provider;
   }
 
   setProjectContextProvider(provider: ProjectContextProvider): void {
@@ -444,21 +439,13 @@ export class GeminiChatProvider
     let chunkCount = 0;
     let toolCallEmitted = false;
     const startedAt = Date.now();
-    // All tools active this turn (editor natives, agent mode, MCP, other
-    // extensions) arrive in options.tools; our own workspace tools are added
-    // even when the host did not forward them.
-    const disableExtraTools = options.modelOptions?.geminiDisableExtraTools === true;
+    // Only tools the host actually forwarded in options.tools can be run by
+    // the host after the model calls them. Advertising a tool that is merely
+    // registered in vscode.lm.tools but inactive for this turn makes the model
+    // call it and the host answer "Tool '<name>' not found". Plain chat offers
+    // no tools, so the catalog stays empty there as before.
     const offeredTools = options.tools ?? [];
-    // Plain chat offers no tools: adding our own tool catalog there would
-    // spend thousands of prompt tokens per message and can trigger unwanted
-    // tool calls. Only extend the catalog when the host is actually in a
-    // tool-capable turn (agent mode).
-    const ownTools =
-      disableExtraTools || offeredTools.length === 0 ? [] : this.extraToolsProvider();
-    const mergedTools = [
-      ...offeredTools,
-      ...ownTools.filter((tool) => !offeredTools.some((offered) => offered.name === tool.name)),
-    ];
+    const mergedTools = [...offeredTools];
     const toolConfig = vscode.workspace.getConfiguration("geminiWeb.tools");
     const catalog: ToolCatalog = buildToolCatalog(mergedTools, {
       maxTools: toolConfig.get<number>("maxAdvertised", 20),

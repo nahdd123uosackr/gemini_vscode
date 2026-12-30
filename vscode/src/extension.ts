@@ -36,10 +36,6 @@ export function activate(context: vscode.ExtensionContext): void {
   const review = new ReviewService(editorDeps);
   const toolDeps = { store, server, log, index, pending, terminal };
   const workspaceTools = registerWorkspaceTools(toolDeps);
-  const ownToolNames = new Set(workspaceTools.toolNames);
-  provider.setExtraToolsProvider(() =>
-    vscode.lm.tools.filter((tool) => ownToolNames.has(tool.name)),
-  );
 
   const autoCommit = new AutoCommitManager({
     store,
